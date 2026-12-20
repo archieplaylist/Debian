@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# Configuration loading, validation, and secret resolution.
+
+if [[ -n "${_DEBIAN_CONFIG_LOADED:-}" ]]; then
+    return 0
+fi
+readonly _DEBIAN_CONFIG_LOADED=1
+
+# Known allowed configuration keys
+readonly _VALID_CONFIG_KEYS=(
+    DEBIAN_RELEASE DEBIAN_ARCH DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR DEBIAN_COMPONENTS ENABLE_BACKPORTS
+    HOSTNAME DOMAIN TIMEZONE LOCALE KEYMAP USERNAME USER_FULLNAME USER_GROUPS
+    SSH_AUTHORIZED_KEYS DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH
+    TARGET_DISK BOOT_MODE FILESYSTEM BTRFS_SUBVOLUMES BTRFS_MOUNT_OPTS
+    USE_LUKS LUKS_MAPPER_NAME USE_LVM LVM_VG_NAME LVM_ROOT_SIZE
+    SWAP_MODE SWAP_SIZE EFI_PART_SIZE BOOT_PART_SIZE
+    PROFILES DESKTOP_ENV INSTALL_FLATPAK GPU_DRIVER CONTAINER_RUNTIME
+    RUN_POST_INSTALL_IN_CHROOT
+    PRESEED_OUTPUT PRESEED_LATE_POST_INSTALL PRESEED_POST_INSTALL_URL
+    ISO_INPUT ISO_OUTPUT
+)
+
+readonly _VALID_SECRET_KEYS=(
+    USER_PASSWORD_HASH ROOT_PASSWORD_HASH LUKS_PASSPHRASE
+)
+
+_is_in_list() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        if [[ "$item" == "$needle" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Safely parse KEY="VALUE" or KEY=VALUE lines without executing arbitrary shell code.
+_parse_kv_file() {
+    local file="$1"
+    local mode="${2:-config}" # config | secrets
+    [[ -f "$file" ]] || die "Configuration file not found: $file"
+
+    local line lineno=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        lineno=$((lineno + 1))
+        # Strip trailing CR if present
+        line="${line%$'\r'}"
+        # Trim leading whitespace
+        line="${line#"${line%%[![:space:]]*}"}"
+        # Skip empty lines and comments
+        [[ -z "$line" || "$line" == \#* ]] && continue
+
+        if [[ ! "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            die "Invalid syntax in $file line $lineno: $line"
+        fi
+
+        local key="${BASH_REMATCH[1]}"
+        local val="${BASH_REMATCH[2]}"
+
+        if [[ "$mode" == "config" ]]; then
+            if _is_in_list "$key" "${_VALID_SECRET_KEYS[@]}"; then
+                die "Security error: secret key '$key' found in config file $file (line $lineno). Put secrets in config/secrets.conf or environment variables instead."
+            fi
+            if ! _is_in_list "$key" "${_VALID_CONFIG_KEYS[@]}"; then
+                log_warn "Unknown config key '$key' in $file (line $lineno) — ignoring."
+                continue
+            fi
+        else
+            if ! _is_in_list "$key" "${_VALID_SECRET_KEYS[@]}"; then
+                log_warn "Unknown secret key '$key' in $file (line $lineno) — ignoring."
+                continue
+            fi
+        fi
+
+        # Strip inline comment when unquoted, or unwrap matching quotes
+        if [[ "$val" =~ ^\"(.*)\"[[:space:]]*(#.*)?$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "$val" =~ ^\'(.*)\'[[:space:]]*(#.*)?$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        else
+            val="${val%%#*}"
+            val="${val%"${val##*[![:space:]]}"}"
+        fi
+
+        printf -v "$key" '%s' "$val"
+    done < "$file"
+}
+
+load_config() {
+    local repo_root="$1"
+    local user_config="${2:-}"
+    local secrets_file="${3:-}"
+
+    # Snapshot any pre-set environment overrides for secrets
+    local env_user_hash="${USER_PASSWORD_HASH:-}"
+    local env_root_hash="${ROOT_PASSWORD_HASH:-}"
+    local env_luks_pass="${LUKS_PASSPHRASE:-}"
+
+    _parse_kv_file "${repo_root}/config/default.conf" "config"
+
+    if [[ -n "$user_config" ]]; then
+        log_debug "Loading user config: $user_config"
+        _parse_kv_file "$user_config" "config"
+    fi
+
+    # Load secrets: explicit file > default config/secrets.conf if present
+    if [[ -n "$secrets_file" ]]; then
+        log_debug "Loading secrets file: $secrets_file"
+        _parse_kv_file "$secrets_file" "secrets"
+    elif [[ -f "${repo_root}/config/secrets.conf" ]]; then
+        log_debug "Loading default secrets file: ${repo_root}/config/secrets.conf"
+        _parse_kv_file "${repo_root}/config/secrets.conf" "secrets"
+    fi
+
+    # Environment variables take precedence over files for secrets
+    [[ -n "$env_user_hash" ]] && USER_PASSWORD_HASH="$env_user_hash"
+    [[ -n "$env_root_hash" ]] && ROOT_PASSWORD_HASH="$env_root_hash"
+    [[ -n "$env_luks_pass" ]] && LUKS_PASSPHRASE="$env_luks_pass"
+
+    export USER_PASSWORD_HASH="${USER_PASSWORD_HASH:-}"
+    export ROOT_PASSWORD_HASH="${ROOT_PASSWORD_HASH:-}"
+    export LUKS_PASSPHRASE="${LUKS_PASSPHRASE:-}"
+}
+
+validate_config() {
+    local context="${1:-general}" # general | install | post-install | preseed | iso
+    local errors=0
+
+    case "${DEBIAN_RELEASE:-}" in
+        bookworm|trixie|forky|sid|stable|oldstable|testing|unstable) ;;
+        *)
+            log_error "Unsupported DEBIAN_RELEASE: '${DEBIAN_RELEASE:-}' (expected: bookworm, trixie, forky, sid, stable, testing, unstable)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${DEBIAN_ARCH:-}" in
+        amd64|arm64|i386) ;;
+        *)
+            log_error "Unsupported DEBIAN_ARCH: '${DEBIAN_ARCH:-}' (expected: amd64, arm64, i386)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${BOOT_MODE:-}" in
+        auto|uefi|bios) ;;
+        *)
+            log_error "Invalid BOOT_MODE: '${BOOT_MODE:-}' (expected: auto, uefi, bios)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${FILESYSTEM:-}" in
+        ext4|btrfs|xfs) ;;
+        *)
+            log_error "Invalid FILESYSTEM: '${FILESYSTEM:-}' (expected: ext4, btrfs, xfs)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${SWAP_MODE:-}" in
+        zram|swapfile|partition|none) ;;
+        *)
+            log_error "Invalid SWAP_MODE: '${SWAP_MODE:-}' (expected: zram, swapfile, partition, none)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${DESKTOP_ENV:-}" in
+        none|gnome|kde|xfce) ;;
+        *)
+            log_error "Invalid DESKTOP_ENV: '${DESKTOP_ENV:-}' (expected: none, gnome, kde, xfce)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${GPU_DRIVER:-}" in
+        auto|intel|amd|nvidia|none) ;;
+        *)
+            log_error "Invalid GPU_DRIVER: '${GPU_DRIVER:-}' (expected: auto, intel, amd, nvidia, none)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${CONTAINER_RUNTIME:-}" in
+        none|docker|podman) ;;
+        *)
+            log_error "Invalid CONTAINER_RUNTIME: '${CONTAINER_RUNTIME:-}' (expected: none, docker, podman)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    for bool_var in ENABLE_BACKPORTS USE_LUKS USE_LVM DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH INSTALL_FLATPAK RUN_POST_INSTALL_IN_CHROOT PRESEED_LATE_POST_INSTALL; do
+        local bval="${!bool_var:-}"
+        if [[ "$bval" != "true" && "$bval" != "false" ]]; then
+            log_error "Invalid boolean for ${bool_var}: '${bval}' (expected: true or false)"
+            errors=$((errors + 1))
+        fi
+    done
+
+    # Validate profiles
+    local IFS=','
+    local p
+    for p in ${PROFILES:-}; do
+        p="${p// /}"
+        case "$p" in
+            base|server|dev|desktop) ;;
+            "") ;;
+            *)
+                log_error "Unknown profile in PROFILES: '$p' (expected: base, server, dev, desktop)"
+                errors=$((errors + 1))
+                ;;
+        esac
+    done
+
+    if is_profile_enabled "desktop" && [[ "${DESKTOP_ENV:-none}" == "none" ]]; then
+        log_warn "Profile 'desktop' is enabled but DESKTOP_ENV=none; defaulting DESKTOP_ENV=gnome."
+        DESKTOP_ENV="gnome"
+    fi
+
+    if [[ ! "${HOSTNAME:-}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; then
+        log_error "Invalid HOSTNAME: '${HOSTNAME:-}'"
+        errors=$((errors + 1))
+    fi
+
+    if [[ ! "${USERNAME:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        log_error "Invalid USERNAME: '${USERNAME:-}'"
+        errors=$((errors + 1))
+    fi
+
+    # Validate password hash formats if supplied (prevent accidental plaintext)
+    if [[ -n "${USER_PASSWORD_HASH:-}" && ! "${USER_PASSWORD_HASH}" =~ ^\$[56y]\$ ]]; then
+        log_error "USER_PASSWORD_HASH does not look like a crypt hash (\$6\$... / \$y\$...). Never store plaintext passwords!"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${ROOT_PASSWORD_HASH:-}" && ! "${ROOT_PASSWORD_HASH}" =~ ^\$[56y]\$ ]]; then
+        log_error "ROOT_PASSWORD_HASH does not look like a crypt hash (\$6\$... / \$y\$...). Never store plaintext passwords!"
+        errors=$((errors + 1))
+    fi
+
+    # Context-specific requirements
+    if [[ "$context" == "install" ]]; then
+        if [[ -z "${TARGET_DISK:-}" ]]; then
+            log_error "TARGET_DISK is required for from-scratch installation (e.g., /dev/vda or /dev/nvme0n1)."
+            errors=$((errors + 1))
+        fi
+    fi
+
+    if [[ "$context" == "iso" ]]; then
+        if [[ -z "${ISO_INPUT:-}" ]]; then
+            log_error "ISO_INPUT is required for ISO remastering (path to Debian netinst ISO)."
+            errors=$((errors + 1))
+        fi
+    fi
+
+    if (( errors > 0 )); then
+        die "Configuration validation failed with $errors error(s)."
+    fi
+
+    log_debug "Configuration validated successfully (context=$context)."
+}
+
+# Hash a plaintext password in memory using openssl or mkpasswd
+hash_password() {
+    local plain="$1"
+    if command -v openssl >/dev/null 2>&1; then
+        printf '%s' "$plain" | openssl passwd -6 -stdin
+    elif command -v mkpasswd >/dev/null 2>&1; then
+        printf '%s' "$plain" | mkpasswd -m sha-512 --stdin
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import crypt, sys; print(crypt.crypt(sys.stdin.read(), crypt.mksalt(crypt.METHOD_SHA512)))' <<< "$plain"
+    else
+        die "Cannot hash password: install openssl or whois (mkpasswd)."
+    fi
+}
+
+# Ensure required secrets are present or prompt interactively
+resolve_secrets() {
+    local need_user_pass="${1:-true}"
+    local need_luks="${2:-false}"
+
+    if [[ "$need_user_pass" == "true" && -z "${USER_PASSWORD_HASH:-}" ]]; then
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            USER_PASSWORD_HASH='$6$dryrun$DryRunPlaceholderHashDoNotUseInProduction0000000000000000000000000000000000000'
+            log_warn "[DRY-RUN] Using placeholder USER_PASSWORD_HASH."
+        elif [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
+            die "USER_PASSWORD_HASH is required in --non-interactive mode (set via config/secrets.conf or env)."
+        else
+            local p1 p2
+            while true; do
+                read -r -s -p "Enter password for user '${USERNAME}': " p1
+                echo >&2
+                read -r -s -p "Confirm password for user '${USERNAME}': " p2
+                echo >&2
+                if [[ -n "$p1" && "$p1" == "$p2" ]]; then
+                    USER_PASSWORD_HASH="$(hash_password "$p1")"
+                    unset p1 p2
+                    break
+                fi
+                log_warn "Passwords did not match or were empty. Try again."
+            done
+        fi
+    fi
+
+    if [[ "${DISABLE_ROOT_LOGIN:-true}" == "false" && -z "${ROOT_PASSWORD_HASH:-}" && "$need_user_pass" == "true" ]]; then
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            ROOT_PASSWORD_HASH='$6$dryrun$DryRunPlaceholderHashDoNotUseInProduction0000000000000000000000000000000000000'
+        elif [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
+            die "ROOT_PASSWORD_HASH is required when DISABLE_ROOT_LOGIN=false in --non-interactive mode."
+        else
+            local r1 r2
+            while true; do
+                read -r -s -p "Enter password for root: " r1
+                echo >&2
+                read -r -s -p "Confirm password for root: " r2
+                echo >&2
+                if [[ -n "$r1" && "$r1" == "$r2" ]]; then
+                    ROOT_PASSWORD_HASH="$(hash_password "$r1")"
+                    unset r1 r2
+                    break
+                fi
+                log_warn "Root passwords did not match or were empty. Try again."
+            done
+        fi
+    fi
+
+    if [[ "$need_luks" == "true" && "${USE_LUKS:-false}" == "true" && -z "${LUKS_PASSPHRASE:-}" ]]; then
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            LUKS_PASSPHRASE="dry-run-luks-passphrase"
+            log_warn "[DRY-RUN] Using placeholder LUKS_PASSPHRASE."
+        elif [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
+            die "LUKS_PASSPHRASE is required when USE_LUKS=true in --non-interactive mode."
+        else
+            local l1 l2
+            while true; do
+                read -r -s -p "Enter LUKS2 disk encryption passphrase: " l1
+                echo >&2
+                read -r -s -p "Confirm LUKS2 disk encryption passphrase: " l2
+                echo >&2
+                if [[ -n "$l1" && "$l1" == "$l2" ]]; then
+                    LUKS_PASSPHRASE="$l1"
+                    unset l1 l2
+                    break
+                fi
+                log_warn "LUKS passphrases did not match or were empty. Try again."
+            done
+        fi
+    fi
+}
+
+# Export current non-secret configuration to a reusable .conf file
+save_config_file() {
+    local dest="$1"
+    mkdir -p "$(dirname "$dest")"
+    cat > "$dest" <<EOF
+# Generated by Debian Installation Suite on $(date -u '+%Y-%m-%dT%H:%M:%SZ')
+# Secrets are intentionally excluded.
+
+# --- Release & APT ---
+DEBIAN_RELEASE="${DEBIAN_RELEASE}"
+DEBIAN_ARCH="${DEBIAN_ARCH}"
+DEBIAN_MIRROR="${DEBIAN_MIRROR}"
+DEBIAN_SECURITY_MIRROR="${DEBIAN_SECURITY_MIRROR}"
+DEBIAN_COMPONENTS="${DEBIAN_COMPONENTS}"
+ENABLE_BACKPORTS="${ENABLE_BACKPORTS}"
+
+# --- System Identity & Access ---
+HOSTNAME="${HOSTNAME}"
+DOMAIN="${DOMAIN}"
+TIMEZONE="${TIMEZONE}"
+LOCALE="${LOCALE}"
+KEYMAP="${KEYMAP}"
+USERNAME="${USERNAME}"
+USER_FULLNAME="${USER_FULLNAME}"
+USER_GROUPS="${USER_GROUPS}"
+SSH_AUTHORIZED_KEYS="${SSH_AUTHORIZED_KEYS}"
+DISABLE_ROOT_LOGIN="${DISABLE_ROOT_LOGIN}"
+SSH_PASSWORD_AUTH="${SSH_PASSWORD_AUTH}"
+
+# --- Storage & Boot ---
+TARGET_DISK="${TARGET_DISK}"
+BOOT_MODE="${BOOT_MODE}"
+FILESYSTEM="${FILESYSTEM}"
+BTRFS_SUBVOLUMES="${BTRFS_SUBVOLUMES}"
+BTRFS_MOUNT_OPTS="${BTRFS_MOUNT_OPTS}"
+USE_LUKS="${USE_LUKS}"
+LUKS_MAPPER_NAME="${LUKS_MAPPER_NAME}"
+USE_LVM="${USE_LVM}"
+LVM_VG_NAME="${LVM_VG_NAME}"
+LVM_ROOT_SIZE="${LVM_ROOT_SIZE}"
+SWAP_MODE="${SWAP_MODE}"
+SWAP_SIZE="${SWAP_SIZE}"
+EFI_PART_SIZE="${EFI_PART_SIZE}"
+BOOT_PART_SIZE="${BOOT_PART_SIZE}"
+
+# --- Profiles & Provisioning ---
+PROFILES="${PROFILES}"
+DESKTOP_ENV="${DESKTOP_ENV}"
+INSTALL_FLATPAK="${INSTALL_FLATPAK}"
+GPU_DRIVER="${GPU_DRIVER}"
+CONTAINER_RUNTIME="${CONTAINER_RUNTIME}"
+RUN_POST_INSTALL_IN_CHROOT="${RUN_POST_INSTALL_IN_CHROOT}"
+
+# --- Preseed & ISO ---
+PRESEED_OUTPUT="${PRESEED_OUTPUT}"
+PRESEED_LATE_POST_INSTALL="${PRESEED_LATE_POST_INSTALL}"
+PRESEED_POST_INSTALL_URL="${PRESEED_POST_INSTALL_URL}"
+ISO_INPUT="${ISO_INPUT}"
+ISO_OUTPUT="${ISO_OUTPUT}"
+EOF
+    log_ok "Saved configuration to $dest"
+}

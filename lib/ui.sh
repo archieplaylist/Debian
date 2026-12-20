@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Interactive TUI wizard using whiptail with plain-text Bash fallback.
+
+if [[ -n "${_DEBIAN_UI_LOADED:-}" ]]; then
+    return 0
+fi
+readonly _DEBIAN_UI_LOADED=1
+
+_has_whiptail() {
+    command -v whiptail >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]
+}
+
+ui_input() {
+    local title="$1"
+    local prompt="$2"
+    local default_val="${3:-}"
+    local result=""
+
+    if _has_whiptail; then
+        result="$(whiptail --title "$title" --inputbox "$prompt" 10 68 "$default_val" 3>&1 1>&2 2>&3)" || return 1
+    else
+        read -r -p "${prompt} [${default_val}]: " result
+        [[ -z "$result" ]] && result="$default_val"
+    fi
+    printf '%s' "$result"
+}
+
+ui_yesno() {
+    local title="$1"
+    local prompt="$2"
+    local default_yes="${3:-true}"
+
+    if _has_whiptail; then
+        if [[ "$default_yes" == "true" ]]; then
+            whiptail --title "$title" --yesno "$prompt" 10 68
+        else
+            whiptail --title "$title" --defaultno --yesno "$prompt" 10 68
+        fi
+        return $?
+    else
+        local hint="y/N"
+        [[ "$default_yes" == "true" ]] && hint="Y/n"
+        local ans
+        read -r -p "${prompt} [${hint}]: " ans
+        if [[ -z "$ans" ]]; then
+            [[ "$default_yes" == "true" ]]
+            return $?
+        fi
+        [[ "$ans" =~ ^[Yy]([Ee][Ss])?$ ]]
+    fi
+}
+
+ui_menu() {
+    local title="$1"
+    local prompt="$2"
+    shift 2
+    # Remaining args: tag desc tag desc ...
+    local result=""
+
+    if _has_whiptail; then
+        result="$(whiptail --title "$title" --menu "$prompt" 18 72 8 "$@" 3>&1 1>&2 2>&3)" || return 1
+        printf '%s' "$result"
+    else
+        echo "" >&2
+        echo "=== ${title}: ${prompt} ===" >&2
+        local -a tags=()
+        local idx=1
+        while (( $# >= 2 )); do
+            tags+=("$1")
+            printf '  %d) %-14s - %s\n' "$idx" "$1" "$2" >&2
+            shift 2
+            idx=$((idx + 1))
+        done
+        local choice
+        while true; do
+            read -r -p "Select [1-${#tags[@]}] (default 1): " choice
+            [[ -z "$choice" ]] && choice=1
+            if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#tags[@]} )); then
+                printf '%s' "${tags[$((choice - 1))]}"
+                return 0
+            fi
+            echo "Invalid choice." >&2
+        done
+    fi
+}
+
+ui_checklist() {
+    local title="$1"
+    local prompt="$2"
+    shift 2
+    # Remaining args: tag desc ON|OFF ...
+    local result=""
+
+    if _has_whiptail; then
+        result="$(whiptail --title "$title" --checklist "$prompt" 18 74 8 "$@" 3>&1 1>&2 2>&3)" || return 1
+        # whiptail returns space-separated quoted tags: "base" "server"
+        result="${result//\"/}"
+        result="${result// /,}"
+        printf '%s' "$result"
+    else
+        echo "" >&2
+        echo "=== ${title}: ${prompt} ===" >&2
+        local -a selected=()
+        while (( $# >= 3 )); do
+            local tag="$1" desc="$2" state="$3"
+            shift 3
+            local def_bool="false"
+            [[ "$state" == "ON" ]] && def_bool="true"
+            if ui_yesno "$title" "Enable ${tag} (${desc})?" "$def_bool"; then
+                selected+=("$tag")
+            fi
+        done
+        local IFS=','
+        printf '%s' "${selected[*]}"
+    fi
+}
+
+run_wizard() {
+    log_info "Starting Debian Installation Suite interactive wizard..."
+
+    DEBIAN_RELEASE="$(ui_menu "Debian Release" "Choose target Debian release:" \
+        "trixie"   "Debian 13 (stable - recommended)" \
+        "bookworm" "Debian 12 (oldstable)" \
+        "forky"    "Debian testing" \
+        "sid"      "Debian unstable")"
+
+    if [[ "$DEBIAN_RELEASE" == "trixie" || "$DEBIAN_RELEASE" == "bookworm" ]]; then
+        if ui_yesno "Backports Repository" "Enable Debian Backports (${DEBIAN_RELEASE}-backports)?" "true"; then
+            ENABLE_BACKPORTS="true"
+        else
+            ENABLE_BACKPORTS="false"
+        fi
+    else
+        ENABLE_BACKPORTS="false"
+    fi
+
+    HOSTNAME="$(ui_input "System Identity" "Hostname:" "$HOSTNAME")"
+    USERNAME="$(ui_input "User Account" "Primary username:" "$USERNAME")"
+    TIMEZONE="$(ui_input "Localization" "Timezone (e.g. UTC, America/New_York, Asia/Jakarta):" "$TIMEZONE")"
+    LOCALE="$(ui_input "Localization" "System locale:" "$LOCALE")"
+    KEYMAP="$(ui_input "Localization" "Keyboard layout:" "$KEYMAP")"
+
+    PROFILES="$(ui_checklist "System Profiles" "Select provisioning profiles to enable:" \
+        "base"    "Core CLI tools, timesync, journald hygiene" "ON" \
+        "server"  "SSH hardening, UFW firewall, fail2ban, unattended-upgrades" "OFF" \
+        "dev"     "Build tools, Neovim, modern CLI, Python/containers" "OFF" \
+        "desktop" "Desktop environment, PipeWire, GPU drivers, Flatpak" "OFF")"
+    [[ -z "$PROFILES" ]] && PROFILES="base"
+
+    if is_profile_enabled "desktop"; then
+        DESKTOP_ENV="$(ui_menu "Desktop Environment" "Choose desktop environment:" \
+            "gnome" "GNOME (minimal gnome-core + GDM3)" \
+            "kde"   "KDE Plasma (minimal kde-plasma-desktop + SDDM)" \
+            "xfce"  "XFCE (lightweight xfce4 + LightDM)")"
+
+        GPU_DRIVER="$(ui_menu "GPU Drivers" "Select GPU driver / firmware strategy:" \
+            "auto"   "Auto-detect via lspci" \
+            "intel"  "Intel graphics + VA-API" \
+            "amd"    "AMD graphics + non-free firmware" \
+            "nvidia" "NVIDIA proprietary driver" \
+            "none"   "Skip GPU driver installation")"
+
+        if ui_yesno "Flatpak" "Install Flatpak and configure Flathub?" "true"; then
+            INSTALL_FLATPAK="true"
+        else
+            INSTALL_FLATPAK="false"
+        fi
+    else
+        DESKTOP_ENV="none"
+    fi
+
+    if is_profile_enabled "server" || is_profile_enabled "dev"; then
+        CONTAINER_RUNTIME="$(ui_menu "Container Runtime" "Install a container runtime?" \
+            "none"   "None" \
+            "docker" "Docker Engine (docker.io)" \
+            "podman" "Podman (rootless-capable)")"
+    fi
+
+    BOOT_MODE="$(ui_menu "Boot Firmware" "Firmware / bootloader mode:" \
+        "auto" "Auto-detect UEFI vs Legacy BIOS (recommended)" \
+        "uefi" "Force UEFI (GPT + GRUB-EFI)" \
+        "bios" "Force Legacy BIOS (GPT + bios_grub + GRUB-PC)")"
+
+    FILESYSTEM="$(ui_menu "Root Filesystem" "Choose root filesystem:" \
+        "ext4"  "ext4 (simple, reliable default)" \
+        "btrfs" "Btrfs with subvolumes (@, @home, @var-log, @snapshots)" \
+        "xfs"   "XFS (high-performance journaling FS)")"
+
+    if ui_yesno "Disk Encryption" "Enable LUKS2 full-disk encryption?" "false"; then
+        USE_LUKS="true"
+    else
+        USE_LUKS="false"
+    fi
+
+    if ui_yesno "LVM" "Use LVM (Logical Volume Manager)?" "false"; then
+        USE_LVM="true"
+    else
+        USE_LVM="false"
+    fi
+
+    SWAP_MODE="$(ui_menu "Swap Strategy" "Choose swap configuration:" \
+        "zram"      "Compressed RAM swap via zram-tools (recommended)" \
+        "swapfile"  "Swap file on root filesystem" \
+        "partition" "Dedicated swap partition" \
+        "none"      "No swap")"
+
+    if [[ "$SWAP_MODE" == "swapfile" || "$SWAP_MODE" == "partition" ]]; then
+        SWAP_SIZE="$(ui_input "Swap Size" "Swap size (e.g. 2G, 4G, 8G):" "$SWAP_SIZE")"
+    fi
+
+    TARGET_DISK="$(ui_input "Target Disk (Optional)" "Target disk for from-scratch install (e.g. /dev/vda, leave empty if only generating preseed/post-install):" "$TARGET_DISK")"
+
+    if ui_yesno "Save Configuration" "Save this configuration to a .conf file?" "true"; then
+        local out_conf
+        out_conf="$(ui_input "Save Path" "Path to save config file:" "./config/custom.conf")"
+        save_config_file "$out_conf"
+    fi
+
+    local next_action
+    next_action="$(ui_menu "Next Action" "What would you like to do now?" \
+        "exit"         "Exit wizard (use saved config later)" \
+        "preseed"      "Generate preseed.cfg now" \
+        "post-install" "Run post-install provisioning on this machine" \
+        "install"      "Run from-scratch disk installer now")"
+
+    printf '%s' "$next_action"
+}

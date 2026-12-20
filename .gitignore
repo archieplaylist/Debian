@@ -1,0 +1,12 @@
+# Secrets (never commit)
+config/secrets.conf
+*.secret
+*.secrets
+
+# Generated outputs & build artifacts
+output/
+*.iso
+*.log
+*.qcow2
+.tmp/
+work/

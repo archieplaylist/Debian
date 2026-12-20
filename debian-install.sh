@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Unified CLI entrypoint for the Debian Installation Suite.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export REPO_ROOT="$SCRIPT_DIR"
+
+# shellcheck source=lib/common.sh
+source "${REPO_ROOT}/lib/common.sh"
+# shellcheck source=lib/config.sh
+source "${REPO_ROOT}/lib/config.sh"
+# shellcheck source=lib/ui.sh
+source "${REPO_ROOT}/lib/ui.sh"
+
+usage() {
+    cat <<'EOF'
+Debian Installation Suite
+
+Usage:
+  ./debian-install.sh <command> [options]
+
+Commands:
+  wizard        Interactive TUI configuration wizard (whiptail + bash fallback)
+  install       From-scratch disk installation via debootstrap (run from live ISO)
+  post-install  Idempotent post-install provisioning (base, server, dev, desktop)
+  preseed       Generate and validate a Debian Installer preseed.cfg
+  iso           Remaster a Debian netinst ISO with an embedded preseed.cfg
+  validate      Load and validate a configuration file without making changes
+  help          Show this help message
+
+Options:
+  -c, --config <file>        Path to custom .conf file (overrides config/default.conf)
+  -s, --secrets <file>       Path to secrets.conf file (hashed passwords / LUKS passphrase)
+  -n, --dry-run              Print actions without modifying disks, packages, or system files
+  -y, --yes                  Skip interactive confirmation prompts
+      --non-interactive      Fail instead of prompting for missing input
+  -v, --verbose              Enable debug logging
+      --log <file>           Write logs to <file>
+
+Quick Overrides:
+      --release <name>       Debian release (default: trixie; e.g., bookworm, forky, sid)
+      --backports            Enable Debian Backports repository (default)
+      --no-backports         Disable Debian Backports repository
+      --disk <device>        Target disk for 'install' (e.g., /dev/vda)
+      --fs <type>            Root filesystem: ext4 | btrfs | xfs
+      --boot-mode <mode>     Boot mode: auto | uefi | bios
+      --luks                 Enable LUKS2 full-disk encryption
+      --lvm                  Enable LVM
+      --swap <mode>          Swap mode: zram | swapfile | partition | none
+      --profiles <list>      Comma-separated profiles: base,server,dev,desktop
+      --desktop <de>         Desktop environment: none | gnome | kde | xfce
+      --output <file>        Output path for preseed.cfg
+      --iso-input <file>     Input Debian netinst ISO path (for 'iso')
+      --iso-output <file>    Output remastered ISO path (for 'iso')
+
+Examples:
+  ./debian-install.sh wizard
+  ./debian-install.sh validate -c config/my-server.conf
+  ./debian-install.sh preseed -c config/my-server.conf --output output/preseed.cfg
+  sudo ./debian-install.sh post-install --profiles base,server,dev --dry-run
+  sudo ./debian-install.sh install -c config/my-host.conf --disk /dev/vda --dry-run
+EOF
+}
+
+main() {
+    if (( $# == 0 )); then
+        usage
+        exit 0
+    fi
+
+    local cmd="$1"
+    shift
+
+    if [[ "$cmd" == "-h" || "$cmd" == "--help" || "$cmd" == "help" ]]; then
+        usage
+        exit 0
+    fi
+
+    local user_config=""
+    local secrets_file=""
+
+    # Deferred CLI overrides (applied after config file load)
+    local ov_release="" ov_backports="" ov_disk="" ov_fs="" ov_boot="" ov_luks="" ov_lvm=""
+    local ov_swap="" ov_profiles="" ov_desktop="" ov_preseed_out=""
+    local ov_iso_in="" ov_iso_out=""
+
+    while (( $# > 0 )); do
+        case "$1" in
+            -c|--config)      user_config="${2:?Missing value for $1}"; shift 2 ;;
+            -s|--secrets)     secrets_file="${2:?Missing value for $1}"; shift 2 ;;
+            -n|--dry-run)     DRY_RUN="true"; shift ;;
+            -y|--yes)         AUTO_YES="true"; shift ;;
+            --non-interactive) NON_INTERACTIVE="true"; shift ;;
+            -v|--verbose)     VERBOSE="true"; shift ;;
+            --log)            LOG_FILE="${2:?Missing value for $1}"; shift 2 ;;
+            --release)        ov_release="${2:?Missing value for $1}"; shift 2 ;;
+            --backports)      ov_backports="true"; shift ;;
+            --no-backports)   ov_backports="false"; shift ;;
+            --disk)           ov_disk="${2:?Missing value for $1}"; shift 2 ;;
+            --fs)             ov_fs="${2:?Missing value for $1}"; shift 2 ;;
+            --boot-mode)      ov_boot="${2:?Missing value for $1}"; shift 2 ;;
+            --luks)           ov_luks="true"; shift ;;
+            --lvm)            ov_lvm="true"; shift ;;
+            --swap)           ov_swap="${2:?Missing value for $1}"; shift 2 ;;
+            --profiles)       ov_profiles="${2:?Missing value for $1}"; shift 2 ;;
+            --desktop)        ov_desktop="${2:?Missing value for $1}"; shift 2 ;;
+            --output)         ov_preseed_out="${2:?Missing value for $1}"; shift 2 ;;
+            --iso-input)      ov_iso_in="${2:?Missing value for $1}"; shift 2 ;;
+            --iso-output)     ov_iso_out="${2:?Missing value for $1}"; shift 2 ;;
+            -h|--help)        usage; exit 0 ;;
+            *)                die "Unknown option: $1 (run './debian-install.sh help' for usage)" ;;
+        esac
+    done
+
+    export DRY_RUN VERBOSE NON_INTERACTIVE AUTO_YES LOG_FILE
+    init_logging
+
+    load_config "$REPO_ROOT" "$user_config" "$secrets_file"
+
+    # Apply CLI overrides
+    [[ -n "$ov_release" ]]     && DEBIAN_RELEASE="$ov_release"
+    [[ -n "$ov_backports" ]]   && ENABLE_BACKPORTS="$ov_backports"
+    [[ -n "$ov_disk" ]]        && TARGET_DISK="$ov_disk"
+    [[ -n "$ov_fs" ]]          && FILESYSTEM="$ov_fs"
+    [[ -n "$ov_boot" ]]        && BOOT_MODE="$ov_boot"
+    [[ -n "$ov_luks" ]]        && USE_LUKS="$ov_luks"
+    [[ -n "$ov_lvm" ]]         && USE_LVM="$ov_lvm"
+    [[ -n "$ov_swap" ]]        && SWAP_MODE="$ov_swap"
+    [[ -n "$ov_profiles" ]]    && PROFILES="$ov_profiles"
+    [[ -n "$ov_desktop" ]]     && DESKTOP_ENV="$ov_desktop"
+    [[ -n "$ov_preseed_out" ]] && PRESEED_OUTPUT="$ov_preseed_out"
+    [[ -n "$ov_iso_in" ]]      && ISO_INPUT="$ov_iso_in"
+    [[ -n "$ov_iso_out" ]]     && ISO_OUTPUT="$ov_iso_out"
+
+    if [[ "$cmd" == "wizard" ]]; then
+        local next_cmd
+        next_cmd="$(run_wizard)"
+        if [[ "$next_cmd" == "exit" || -z "$next_cmd" ]]; then
+            log_ok "Wizard finished."
+            exit 0
+        fi
+        cmd="$next_cmd"
+    fi
+
+    case "$cmd" in
+        validate)
+            validate_config "general"
+            log_ok "Configuration is valid (release=${DEBIAN_RELEASE}, fs=${FILESYSTEM}, profiles=${PROFILES})."
+            ;;
+        install)
+            validate_config "install"
+            # shellcheck source=scripts/install-from-scratch.sh
+            source "${REPO_ROOT}/scripts/install-from-scratch.sh"
+            run_from_scratch_install
+            ;;
+        post-install)
+            validate_config "post-install"
+            # shellcheck source=scripts/post-install.sh
+            source "${REPO_ROOT}/scripts/post-install.sh"
+            run_post_install
+            ;;
+        preseed)
+            validate_config "preseed"
+            # shellcheck source=scripts/generate-preseed.sh
+            source "${REPO_ROOT}/scripts/generate-preseed.sh"
+            run_generate_preseed
+            ;;
+        iso)
+            validate_config "iso"
+            # shellcheck source=scripts/build-preseed-iso.sh
+            source "${REPO_ROOT}/scripts/build-preseed-iso.sh"
+            run_build_preseed_iso
+            ;;
+        *)
+            die "Unknown command: '$cmd'. Run './debian-install.sh help' for usage."
+            ;;
+    esac
+}
+
+main "$@"

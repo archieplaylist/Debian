@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.conf text eol=lf
+*.conf.example text eol=lf
+*.tmpl text eol=lf
+*.bats text eol=lf
+*.cfg text eol=lf

@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# From-scratch Debian disk installer using debootstrap.
+# Can be sourced by debian-install.sh or executed directly.
+set -euo pipefail
+
+_INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="${REPO_ROOT:-$_INSTALL_DIR}"
+
+# shellcheck source=lib/common.sh
+source "${REPO_ROOT}/lib/common.sh"
+# shellcheck source=lib/config.sh
+source "${REPO_ROOT}/lib/config.sh"
+# shellcheck source=lib/storage.sh
+source "${REPO_ROOT}/lib/storage.sh"
+# shellcheck source=lib/bootloader.sh
+source "${REPO_ROOT}/lib/bootloader.sh"
+
+_configure_apt_sources() {
+    local target="$TARGET_ROOT"
+    local release="$DEBIAN_RELEASE"
+
+    # Use DEB822 format for trixie/forky/sid/testing/unstable, classic or DEB822 for bookworm
+    if [[ "$release" == "sid" || "$release" == "unstable" ]]; then
+        cat <<EOF | write_file_content "${target}/etc/apt/sources.list.d/debian.sources" 0644
+Types: deb
+URIs: ${DEBIAN_MIRROR}
+Suites: ${release}
+Components: ${DEBIAN_COMPONENTS}
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+    else
+        cat <<EOF | write_file_content "${target}/etc/apt/sources.list.d/debian.sources" 0644
+Types: deb
+URIs: ${DEBIAN_MIRROR}
+Suites: ${release} ${release}-updates
+Components: ${DEBIAN_COMPONENTS}
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: ${DEBIAN_SECURITY_MIRROR}
+Suites: ${release}-security
+Components: ${DEBIAN_COMPONENTS}
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+    fi
+
+    # Add Debian Backports repository for stable/oldstable releases when enabled
+    if [[ "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
+        case "$release" in
+            bookworm|trixie|stable|oldstable)
+                cat <<EOF | write_file_content "${target}/etc/apt/sources.list.d/debian-backports.sources" 0644
+Types: deb
+URIs: ${DEBIAN_MIRROR}
+Suites: ${release}-backports
+Components: ${DEBIAN_COMPONENTS}
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+                ;;
+            *)
+                log_debug "Skipping backports repo for release '${release}' (only applicable to stable/oldstable)."
+                ;;
+        esac
+    fi
+
+    # Clear legacy sources.list to prevent duplicate source warnings
+    if [[ -f "${target}/etc/apt/sources.list" || "${DRY_RUN:-false}" == "true" ]]; then
+        printf '# Replaced by /etc/apt/sources.list.d/debian.sources\n' \
+            | write_file_content "${target}/etc/apt/sources.list" 0644
+    fi
+}
+
+_mount_chroot_binds() {
+    local target="$TARGET_ROOT"
+    log_info "Mounting virtual filesystems into ${target}..."
+    run_cmd mount --types proc /proc "${target}/proc"
+    run_cmd mount --rbind /sys "${target}/sys"
+    run_cmd mount --make-rslave "${target}/sys"
+    run_cmd mount --rbind /dev "${target}/dev"
+    run_cmd mount --make-rslave "${target}/dev"
+    run_cmd mount --bind /run "${target}/run"
+    if [[ -f /etc/resolv.conf ]]; then
+        run_cmd cp -L /etc/resolv.conf "${target}/etc/resolv.conf"
+    fi
+}
+
+_configure_base_system() {
+    local target="$TARGET_ROOT"
+    log_info "Configuring hostname, locales, timezone, kernel, and user account in chroot..."
+
+    printf '%s\n' "$HOSTNAME" | write_file_content "${target}/etc/hostname" 0644
+
+    local fqdn="$HOSTNAME"
+    [[ -n "${DOMAIN:-}" ]] && fqdn="${HOSTNAME}.${DOMAIN}"
+    cat <<EOF | write_file_content "${target}/etc/hosts" 0644
+127.0.0.1   localhost
+127.0.1.1   ${fqdn} ${HOSTNAME}
+::1         localhost ip6-localhost ip6-loopback
+ff02::1     ip6-allnodes
+ff02::2     ip6-allrouters
+EOF
+
+    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get update
+
+    local kernel_pkg="linux-image-${DEBIAN_ARCH}"
+    local -a base_pkgs=(
+        "$kernel_pkg"
+        firmware-linux-free
+        locales
+        tzdata
+        console-setup
+        keyboard-configuration
+        sudo
+        ca-certificates
+        systemd-sysv
+    )
+
+    if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
+        base_pkgs+=(firmware-linux)
+    fi
+
+    if is_profile_enabled "desktop"; then
+        base_pkgs+=(network-manager)
+    else
+        base_pkgs+=(systemd-resolved)
+    fi
+
+    if is_profile_enabled "server" || [[ -n "${SSH_AUTHORIZED_KEYS:-}" ]]; then
+        base_pkgs+=(openssh-server)
+    fi
+
+    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${base_pkgs[@]}"
+
+    # Timezone & Locale
+    run_cmd chroot "$target" ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
+    run_cmd chroot "$target" dpkg-reconfigure -f noninteractive tzdata
+
+    printf '%s UTF-8\n' "$LOCALE" | write_file_content "${target}/etc/locale.gen" 0644
+    printf 'LANG=%s\n' "$LOCALE" | write_file_content "${target}/etc/default/locale" 0644
+    run_cmd chroot "$target" locale-gen
+
+    # Networking (systemd-networkd DHCP fallback for non-desktop installs)
+    if ! is_profile_enabled "desktop"; then
+        cat <<'EOF' | write_file_content "${target}/etc/systemd/network/20-wired.network" 0644
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+EOF
+        run_cmd chroot "$target" systemctl enable systemd-networkd systemd-resolved
+    else
+        run_cmd chroot "$target" systemctl enable NetworkManager
+    fi
+
+    # User & passwords (hashed only)
+    run_cmd chroot "$target" useradd -m -s /bin/bash -c "$USER_FULLNAME" -G "$USER_GROUPS" "$USERNAME"
+
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "[DRY-RUN] chroot ${target} chpasswd -e (for ${USERNAME})"
+    else
+        printf '%s:%s\n' "$USERNAME" "$USER_PASSWORD_HASH" | chroot "$target" chpasswd -e
+    fi
+
+    if [[ "${DISABLE_ROOT_LOGIN:-true}" == "true" ]]; then
+        run_cmd chroot "$target" passwd -l root
+    elif [[ -n "${ROOT_PASSWORD_HASH:-}" ]]; then
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            log_info "[DRY-RUN] chroot ${target} chpasswd -e (for root)"
+        else
+            printf 'root:%s\n' "$ROOT_PASSWORD_HASH" | chroot "$target" chpasswd -e
+        fi
+    fi
+
+    # SSH authorized keys
+    if [[ -n "${SSH_AUTHORIZED_KEYS:-}" ]]; then
+        local ssh_dir="${target}/home/${USERNAME}/.ssh"
+        run_cmd mkdir -p "$ssh_dir"
+        printf '%s\n' "$SSH_AUTHORIZED_KEYS" | write_file_content "${ssh_dir}/authorized_keys" 0600
+        run_cmd chroot "$target" chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.ssh"
+        run_cmd chmod 700 "$ssh_dir"
+    fi
+}
+
+_handoff_post_install() {
+    local target="$TARGET_ROOT"
+    local dest_repo="${target}/root/debian-install"
+
+    log_info "Staging suite into target system at /root/debian-install..."
+    run_cmd mkdir -p "$dest_repo"
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "[DRY-RUN] cp -a ${REPO_ROOT}/. ${dest_repo}/"
+    else
+        cp -a "${REPO_ROOT}/." "${dest_repo}/"
+        rm -f "${dest_repo}/config/secrets.conf"
+    fi
+
+    if [[ "${RUN_POST_INSTALL_IN_CHROOT:-true}" == "true" ]]; then
+        log_info "Running post-install profiles (${PROFILES}) inside chroot..."
+        local conf_in_target="/root/debian-install/config/install-snapshot.conf"
+        if [[ "${DRY_RUN:-false}" != "true" ]]; then
+            save_config_file "${target}${conf_in_target}"
+        fi
+        run_cmd chroot "$target" /root/debian-install/debian-install.sh post-install \
+            --config "$conf_in_target" \
+            --non-interactive \
+            --yes
+    fi
+}
+
+run_from_scratch_install() {
+    require_root
+    setup_cleanup_trap
+
+    local -a req_tools=(debootstrap sgdisk wipefs partprobe blkid chroot)
+    [[ "${USE_LUKS:-false}" == "true" ]] && req_tools+=(cryptsetup)
+    [[ "${USE_LVM:-false}" == "true" ]]  && req_tools+=(pvcreate vgcreate lvcreate)
+    case "$FILESYSTEM" in
+        ext4)  req_tools+=(mkfs.ext4) ;;
+        btrfs) req_tools+=(mkfs.btrfs btrfs) ;;
+        xfs)   req_tools+=(mkfs.xfs) ;;
+    esac
+    require_cmds "${req_tools[@]}"
+
+    detect_boot_mode
+    validate_target_disk
+    resolve_secrets "true" "$USE_LUKS"
+
+    partition_disk
+    setup_encryption_and_lvm
+    format_and_mount
+
+    log_info "Bootstrapping Debian ${DEBIAN_RELEASE} (${DEBIAN_ARCH}) into ${TARGET_ROOT}..."
+    local comps_csv="${DEBIAN_COMPONENTS// /,}"
+    run_cmd debootstrap \
+        --arch="$DEBIAN_ARCH" \
+        --components="$comps_csv" \
+        "$DEBIAN_RELEASE" \
+        "$TARGET_ROOT" \
+        "$DEBIAN_MIRROR"
+
+    generate_fstab_and_crypttab
+    _configure_apt_sources
+    _mount_chroot_binds
+    _configure_base_system
+    install_bootloader
+    _handoff_post_install
+
+    log_ok "From-scratch Debian ${DEBIAN_RELEASE} installation complete! You may now reboot."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    load_config "$REPO_ROOT"
+    validate_config "install"
+    run_from_scratch_install
+fi
