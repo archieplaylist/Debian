@@ -47,7 +47,7 @@ run_post_install() {
 
     log_info "Starting post-install provisioning (profiles: ${PROFILES})..."
 
-    local -a ordered_profiles=(base server dev desktop)
+    local -a ordered_profiles=(base server dev desktop gaming)
     local profile
     for profile in "${ordered_profiles[@]}"; do
         if is_profile_enabled "$profile"; then

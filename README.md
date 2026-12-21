@@ -4,12 +4,13 @@ A modular, strict-Bash (`set -euo pipefail`) suite for installing and provisioni
 
 ## Features
 
-- **From-Scratch Disk Installer (`debootstrap`)**: GPT partitioning, auto-detected UEFI (`GRUB-EFI`) and Legacy BIOS (`GRUB-PC`), `ext4` / `btrfs` (with `@`, `@home`, `@var-log`, `@snapshots` subvolumes) / `xfs`, optional **LUKS2** full-disk encryption, optional **LVM**, and configurable swap (`zram`, `swapfile`, `partition`, or `none`).
+- **From-Scratch Disk Installer (`debootstrap`)**: GPT partitioning, auto-detected UEFI (`GRUB-EFI`) and Legacy BIOS (`GRUB-PC`, 1s fast timeout), `ext4` / `btrfs` (with `@`, `@home`, `@var-log`, `@snapshots` subvolumes) / `xfs`, optional **LUKS2** full-disk encryption (with `discard,no-read-workqueue,no-write-workqueue` SSD flags and optional **TPM2** auto-unlock), optional **LVM**, optional **backports kernel**, and configurable swap (`zram`, `swapfile`, `partition`, or `none`).
 - **Idempotent Post-Install Provisioning**: Composable role profiles:
-  - `base`: Core CLI tools, Debian Backports repo (`<release>-backports` via DEB822, toggleable with `--no-backports`), `systemd-timesyncd`, `journald` size cap, optional `zram-tools`.
+  - `base`: Core CLI tools, Debian Backports repo (`<release>-backports` via DEB822, toggleable with `--no-backports`), `earlyoom`, `zram-tools` (100% bare metal / 25% VM), `sysctl` memory/VFS cache tuning, weekly `fstrim.timer`, `smartd` (bare metal), VM guest agents (`qemu-guest-agent`/`spice-vdagent`), `systemd-timesyncd`, `journald` cap (500M / 14d), and `tmpfiles` browser/thumbnail cache cleanup.
   - `server`: Hardened `openssh-server`, `ufw` firewall, `fail2ban`, `unattended-upgrades`, optional Docker/Podman.
   - `dev`: Build toolchain, Neovim, modern CLI (`ripgrep`, `fd-find`, `bat`, `fzf`, `jq`, `shellcheck`), Python3/pipx, optional Docker/Podman.
-  - `desktop`: Minimal **GNOME**, **KDE Plasma**, or **XFCE**, PipeWire audio, auto/explicit GPU drivers & non-free firmware (`intel`, `amd`, `nvidia`), and **Flatpak + Flathub**.
+  - `desktop`: Minimal **GNOME**, **KDE Plasma**, or **XFCE**, PipeWire audio, `rtkit`, `power-profiles-daemon` & `thermald` (bare metal), optional laptop lid-switch tuning (`--laptop`), auto/explicit GPU drivers & non-free firmware (`intel`, `amd`, `nvidia`), and **Flatpak + Flathub**.
+  - `gaming`: 32-bit multiarch (`i386`) Mesa/Vulkan, `gamemode` (`renice=-5` + `powerprofilesctl` hooks), `steam-installer`, `gamescope`, `mangohud`, `vm.max_map_count=1048576`, `split_lock_detect=off`, and low-latency 48kHz / 128-quantum PipeWire & WirePlumber configs.
 - **`preseed.cfg` Generator & ISO Remastering**: Renders validated Debian Installer preseed files from the same config (with optional `late_command` handoff to `post-install`) and can bake `preseed.cfg` into a hybrid BIOS+UEFI bootable Debian `netinst` ISO.
 - **Interactive TUI Wizard & Dry-Run Mode**: `whiptail` wizard (with plain-text Bash fallback) that exports reusable `.conf` files, plus `--dry-run` across every destructive workflow.
 - **Security by Default**: Plaintext passwords are never stored in config files or `preseed.cfg`. Credentials use SHA-512 crypt hashes (`$6$...`), gitignored `config/secrets.conf`, environment variables, or runtime prompts.
@@ -90,7 +91,8 @@ sudo ./debian-install.sh install --disk /dev/vda --fs btrfs --luks --lvm --profi
 │   ├── base.sh
 │   ├── server.sh
 │   ├── dev.sh
-│   └── desktop.sh
+│   ├── desktop.sh
+│   └── gaming.sh
 ├── templates/
 │   └── preseed.cfg.tmpl
 └── tests/

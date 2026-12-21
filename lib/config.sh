@@ -8,14 +8,14 @@ readonly _DEBIAN_CONFIG_LOADED=1
 
 # Known allowed configuration keys
 readonly _VALID_CONFIG_KEYS=(
-    DEBIAN_RELEASE DEBIAN_ARCH DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR DEBIAN_COMPONENTS ENABLE_BACKPORTS
+    DEBIAN_RELEASE DEBIAN_ARCH DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR DEBIAN_COMPONENTS ENABLE_BACKPORTS USE_BACKPORTS_KERNEL
     HOSTNAME DOMAIN TIMEZONE LOCALE KEYMAP USERNAME USER_FULLNAME USER_GROUPS
     SSH_AUTHORIZED_KEYS DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH
     TARGET_DISK BOOT_MODE FILESYSTEM BTRFS_SUBVOLUMES BTRFS_MOUNT_OPTS
-    USE_LUKS LUKS_MAPPER_NAME USE_LVM LVM_VG_NAME LVM_ROOT_SIZE
-    SWAP_MODE SWAP_SIZE EFI_PART_SIZE BOOT_PART_SIZE
+    USE_LUKS LUKS_MAPPER_NAME ENABLE_TPM2 USE_LVM LVM_VG_NAME LVM_ROOT_SIZE
+    SWAP_MODE ZRAM_PERCENT SWAP_SIZE EFI_PART_SIZE BOOT_PART_SIZE
     PROFILES DESKTOP_ENV INSTALL_FLATPAK GPU_DRIVER CONTAINER_RUNTIME
-    RUN_POST_INSTALL_IN_CHROOT
+    IS_VM ENABLE_LAPTOP ENABLE_SMARTD RUN_POST_INSTALL_IN_CHROOT
     PRESEED_OUTPUT PRESEED_LATE_POST_INSTALL PRESEED_POST_INSTALL_URL
     ISO_INPUT ISO_OUTPUT
 )
@@ -192,7 +192,30 @@ validate_config() {
             ;;
     esac
 
-    for bool_var in ENABLE_BACKPORTS USE_LUKS USE_LVM DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH INSTALL_FLATPAK RUN_POST_INSTALL_IN_CHROOT PRESEED_LATE_POST_INSTALL; do
+    case "${IS_VM:-auto}" in
+        auto|true|false) ;;
+        *)
+            log_error "Invalid IS_VM: '${IS_VM:-}' (expected: auto, true, false)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    case "${ENABLE_SMARTD:-auto}" in
+        auto|true|false) ;;
+        *)
+            log_error "Invalid ENABLE_SMARTD: '${ENABLE_SMARTD:-}' (expected: auto, true, false)"
+            errors=$((errors + 1))
+            ;;
+    esac
+
+    if [[ "${ZRAM_PERCENT:-auto}" != "auto" ]]; then
+        if [[ ! "${ZRAM_PERCENT}" =~ ^[0-9]+$ ]] || (( ZRAM_PERCENT < 10 || ZRAM_PERCENT > 100 )); then
+            log_error "Invalid ZRAM_PERCENT: '${ZRAM_PERCENT}' (expected: auto or integer 10..100)"
+            errors=$((errors + 1))
+        fi
+    fi
+
+    for bool_var in ENABLE_BACKPORTS USE_BACKPORTS_KERNEL USE_LUKS ENABLE_TPM2 USE_LVM DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH INSTALL_FLATPAK ENABLE_LAPTOP RUN_POST_INSTALL_IN_CHROOT PRESEED_LATE_POST_INSTALL; do
         local bval="${!bool_var:-}"
         if [[ "$bval" != "true" && "$bval" != "false" ]]; then
             log_error "Invalid boolean for ${bool_var}: '${bval}' (expected: true or false)"
@@ -206,14 +229,19 @@ validate_config() {
     for p in ${PROFILES:-}; do
         p="${p// /}"
         case "$p" in
-            base|server|dev|desktop) ;;
+            base|server|dev|desktop|gaming) ;;
             "") ;;
             *)
-                log_error "Unknown profile in PROFILES: '$p' (expected: base, server, dev, desktop)"
+                log_error "Unknown profile in PROFILES: '$p' (expected: base, server, dev, desktop, gaming)"
                 errors=$((errors + 1))
                 ;;
         esac
     done
+
+    if [[ "${ENABLE_TPM2:-false}" == "true" && "${USE_LUKS:-false}" != "true" ]]; then
+        log_error "ENABLE_TPM2=true requires USE_LUKS=true."
+        errors=$((errors + 1))
+    fi
 
     if is_profile_enabled "desktop" && [[ "${DESKTOP_ENV:-none}" == "none" ]]; then
         log_warn "Profile 'desktop' is enabled but DESKTOP_ENV=none; defaulting DESKTOP_ENV=gnome."
@@ -365,6 +393,7 @@ DEBIAN_MIRROR="${DEBIAN_MIRROR}"
 DEBIAN_SECURITY_MIRROR="${DEBIAN_SECURITY_MIRROR}"
 DEBIAN_COMPONENTS="${DEBIAN_COMPONENTS}"
 ENABLE_BACKPORTS="${ENABLE_BACKPORTS}"
+USE_BACKPORTS_KERNEL="${USE_BACKPORTS_KERNEL}"
 
 # --- System Identity & Access ---
 HOSTNAME="${HOSTNAME}"
@@ -387,10 +416,12 @@ BTRFS_SUBVOLUMES="${BTRFS_SUBVOLUMES}"
 BTRFS_MOUNT_OPTS="${BTRFS_MOUNT_OPTS}"
 USE_LUKS="${USE_LUKS}"
 LUKS_MAPPER_NAME="${LUKS_MAPPER_NAME}"
+ENABLE_TPM2="${ENABLE_TPM2}"
 USE_LVM="${USE_LVM}"
 LVM_VG_NAME="${LVM_VG_NAME}"
 LVM_ROOT_SIZE="${LVM_ROOT_SIZE}"
 SWAP_MODE="${SWAP_MODE}"
+ZRAM_PERCENT="${ZRAM_PERCENT}"
 SWAP_SIZE="${SWAP_SIZE}"
 EFI_PART_SIZE="${EFI_PART_SIZE}"
 BOOT_PART_SIZE="${BOOT_PART_SIZE}"
@@ -401,6 +432,9 @@ DESKTOP_ENV="${DESKTOP_ENV}"
 INSTALL_FLATPAK="${INSTALL_FLATPAK}"
 GPU_DRIVER="${GPU_DRIVER}"
 CONTAINER_RUNTIME="${CONTAINER_RUNTIME}"
+IS_VM="${IS_VM}"
+ENABLE_LAPTOP="${ENABLE_LAPTOP}"
+ENABLE_SMARTD="${ENABLE_SMARTD}"
 RUN_POST_INSTALL_IN_CHROOT="${RUN_POST_INSTALL_IN_CHROOT}"
 
 # --- Preseed & ISO ---

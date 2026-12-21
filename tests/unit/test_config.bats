@@ -52,3 +52,14 @@ EOF
     run bash "${REPO_ROOT}/debian-install.sh" validate --secrets "${TMP_DIR}/good.secrets"
     [ "$status" -eq 0 ]
 }
+
+@test "ENABLE_TPM2 without USE_LUKS fails validation" {
+    run bash "${REPO_ROOT}/debian-install.sh" validate --tpm2
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ENABLE_TPM2=true requires USE_LUKS=true"* ]]
+}
+
+@test "ENABLE_TPM2 with USE_LUKS passes validation" {
+    run bash "${REPO_ROOT}/debian-install.sh" validate --luks --tpm2 --profiles base,desktop,gaming
+    [ "$status" -eq 0 ]
+}

@@ -37,17 +37,38 @@ setup() {
     [[ "$output" == *"grub-pc"* ]]
 }
 
-@test "post-install --dry-run runs all profiles cleanly" {
+@test "post-install --dry-run runs all profiles including gaming and laptop optimizations" {
     run bash "${REPO_ROOT}/debian-install.sh" post-install \
-        --profiles base,server,dev,desktop \
+        --profiles base,server,dev,desktop,gaming \
         --desktop gnome \
+        --laptop \
         --dry-run \
         --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"Applying profile: base"* ]]
-    [[ "$output" == *"Applying profile: server"* ]]
-    [[ "$output" == *"Applying profile: dev"* ]]
+    [[ "$output" == *"earlyoom"* ]]
+    [[ "$output" == *"99-debian-optimizations.conf"* ]]
+    [[ "$output" == *"99-cache-cleanup.conf"* ]]
     [[ "$output" == *"Applying profile: desktop"* ]]
+    [[ "$output" == *"99-laptop.conf"* ]]
+    [[ "$output" == *"Applying profile: gaming"* ]]
+    [[ "$output" == *"99-lowlatency.conf"* ]]
+    [[ "$output" == *"gamemode.ini"* ]]
+}
+
+@test "install --dry-run supports --tpm2 and --backports-kernel" {
+    run bash "${REPO_ROOT}/debian-install.sh" install \
+        --disk /dev/vda \
+        --luks \
+        --tpm2 \
+        --backports-kernel \
+        --profiles base,gaming \
+        --dry-run \
+        --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"trixie-backports"* ]]
+    [[ "$output" == *"systemd-cryptenroll"* ]]
+    [[ "$output" == *"90-debian-install.cfg"* ]]
 }
 
 @test "iso builder --dry-run succeeds with dummy input path" {

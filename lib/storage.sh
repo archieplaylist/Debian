@@ -322,7 +322,33 @@ generate_fstab_and_crypttab() {
     printf '%b' "$fstab_lines" | write_file_content "${TARGET_ROOT}/etc/fstab" 0644
 
     if [[ "${USE_LUKS:-false}" == "true" ]]; then
-        printf '%s UUID=%s none luks,discard\n' "$LUKS_MAPPER_NAME" "$LUKS_UUID" \
+        local crypt_opts="luks,discard,no-read-workqueue,no-write-workqueue"
+        if [[ "${ENABLE_TPM2:-false}" == "true" ]]; then
+            crypt_opts+=",tpm2-device=auto"
+        fi
+        printf '%s UUID=%s none %s\n' "$LUKS_MAPPER_NAME" "$LUKS_UUID" "$crypt_opts" \
             | write_file_content "${TARGET_ROOT}/etc/crypttab" 0644
+    fi
+}
+
+enroll_tpm2_luks() {
+    [[ "${USE_LUKS:-false}" == "true" && "${ENABLE_TPM2:-false}" == "true" ]] || return 0
+
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "[DRY-RUN] systemd-cryptenroll --tpm2-device=auto ${ROOT_RAW_PART}"
+        return 0
+    fi
+
+    if [[ ! -e /dev/tpmrm0 ]]; then
+        log_warn "ENABLE_TPM2=true but /dev/tpmrm0 not found; skipping TPM2 enrollment (passphrase unlock remains active)."
+        return 0
+    fi
+
+    if command -v systemd-cryptenroll >/dev/null 2>&1; then
+        log_info "Enrolling TPM2 auto-unlock on ${ROOT_RAW_PART}..."
+        systemd-cryptenroll --tpm2-device=auto "$ROOT_RAW_PART" \
+            || log_warn "TPM2 enrollment failed; passphrase unlock remains active."
+    else
+        log_warn "systemd-cryptenroll not available on live host; run 'sudo systemd-cryptenroll --tpm2-device=auto ${ROOT_RAW_PART}' after first boot."
     fi
 }

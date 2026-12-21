@@ -179,6 +179,21 @@ is_profile_enabled() {
     return 1
 }
 
+is_vm_guest() {
+    case "${IS_VM:-auto}" in
+        true)  return 0 ;;
+        false) return 1 ;;
+        auto)
+            if command -v systemd-detect-virt >/dev/null 2>&1; then
+                systemd-detect-virt --vm --quiet 2>/dev/null
+                return $?
+            fi
+            return 1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 confirm_action() {
     local prompt="$1"
     if [[ "${AUTO_YES:-false}" == "true" ]] || [[ "${DRY_RUN:-false}" == "true" ]]; then

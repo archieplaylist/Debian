@@ -41,14 +41,18 @@ Quick Overrides:
       --release <name>       Debian release (default: trixie; e.g., bookworm, forky, sid)
       --backports            Enable Debian Backports repository (default)
       --no-backports         Disable Debian Backports repository
+      --backports-kernel     Install newer kernel & firmware from backports
       --disk <device>        Target disk for 'install' (e.g., /dev/vda)
       --fs <type>            Root filesystem: ext4 | btrfs | xfs
       --boot-mode <mode>     Boot mode: auto | uefi | bios
       --luks                 Enable LUKS2 full-disk encryption
+      --tpm2                 Enable TPM2 LUKS2 auto-unlock (requires --luks)
       --lvm                  Enable LVM
       --swap <mode>          Swap mode: zram | swapfile | partition | none
-      --profiles <list>      Comma-separated profiles: base,server,dev,desktop
+      --profiles <list>      Comma-separated profiles: base,server,dev,desktop,gaming
       --desktop <de>         Desktop environment: none | gnome | kde | xfce
+      --laptop               Enable laptop lid-switch tuning
+      --vm                   Force VM guest optimization mode
       --output <file>        Output path for preseed.cfg
       --iso-input <file>     Input Debian netinst ISO path (for 'iso')
       --iso-output <file>    Output remastered ISO path (for 'iso')
@@ -80,8 +84,8 @@ main() {
     local secrets_file=""
 
     # Deferred CLI overrides (applied after config file load)
-    local ov_release="" ov_backports="" ov_disk="" ov_fs="" ov_boot="" ov_luks="" ov_lvm=""
-    local ov_swap="" ov_profiles="" ov_desktop="" ov_preseed_out=""
+    local ov_release="" ov_backports="" ov_bp_kernel="" ov_disk="" ov_fs="" ov_boot="" ov_luks="" ov_tpm2="" ov_lvm=""
+    local ov_swap="" ov_profiles="" ov_desktop="" ov_laptop="" ov_vm="" ov_preseed_out=""
     local ov_iso_in="" ov_iso_out=""
 
     while (( $# > 0 )); do
@@ -96,14 +100,18 @@ main() {
             --release)        ov_release="${2:?Missing value for $1}"; shift 2 ;;
             --backports)      ov_backports="true"; shift ;;
             --no-backports)   ov_backports="false"; shift ;;
+            --backports-kernel) ov_bp_kernel="true"; shift ;;
             --disk)           ov_disk="${2:?Missing value for $1}"; shift 2 ;;
             --fs)             ov_fs="${2:?Missing value for $1}"; shift 2 ;;
             --boot-mode)      ov_boot="${2:?Missing value for $1}"; shift 2 ;;
             --luks)           ov_luks="true"; shift ;;
+            --tpm2)           ov_tpm2="true"; shift ;;
             --lvm)            ov_lvm="true"; shift ;;
             --swap)           ov_swap="${2:?Missing value for $1}"; shift 2 ;;
             --profiles)       ov_profiles="${2:?Missing value for $1}"; shift 2 ;;
             --desktop)        ov_desktop="${2:?Missing value for $1}"; shift 2 ;;
+            --laptop)         ov_laptop="true"; shift ;;
+            --vm)             ov_vm="true"; shift ;;
             --output)         ov_preseed_out="${2:?Missing value for $1}"; shift 2 ;;
             --iso-input)      ov_iso_in="${2:?Missing value for $1}"; shift 2 ;;
             --iso-output)     ov_iso_out="${2:?Missing value for $1}"; shift 2 ;;
@@ -120,14 +128,18 @@ main() {
     # Apply CLI overrides
     [[ -n "$ov_release" ]]     && DEBIAN_RELEASE="$ov_release"
     [[ -n "$ov_backports" ]]   && ENABLE_BACKPORTS="$ov_backports"
+    [[ -n "$ov_bp_kernel" ]]   && USE_BACKPORTS_KERNEL="$ov_bp_kernel"
     [[ -n "$ov_disk" ]]        && TARGET_DISK="$ov_disk"
     [[ -n "$ov_fs" ]]          && FILESYSTEM="$ov_fs"
     [[ -n "$ov_boot" ]]        && BOOT_MODE="$ov_boot"
     [[ -n "$ov_luks" ]]        && USE_LUKS="$ov_luks"
+    [[ -n "$ov_tpm2" ]]        && ENABLE_TPM2="$ov_tpm2"
     [[ -n "$ov_lvm" ]]         && USE_LVM="$ov_lvm"
     [[ -n "$ov_swap" ]]        && SWAP_MODE="$ov_swap"
     [[ -n "$ov_profiles" ]]    && PROFILES="$ov_profiles"
     [[ -n "$ov_desktop" ]]     && DESKTOP_ENV="$ov_desktop"
+    [[ -n "$ov_laptop" ]]      && ENABLE_LAPTOP="$ov_laptop"
+    [[ -n "$ov_vm" ]]          && IS_VM="$ov_vm"
     [[ -n "$ov_preseed_out" ]] && PRESEED_OUTPUT="$ov_preseed_out"
     [[ -n "$ov_iso_in" ]]      && ISO_INPUT="$ov_iso_in"
     [[ -n "$ov_iso_out" ]]     && ISO_OUTPUT="$ov_iso_out"

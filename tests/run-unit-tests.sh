@@ -71,10 +71,19 @@ echo "[TEST] 7. Dry-run: from-scratch install (UEFI + btrfs + LUKS + LVM)"
 echo "[TEST] 8. Dry-run: from-scratch install (BIOS + xfs + swap partition)"
 ./debian-install.sh install --disk /dev/sda --fs xfs --boot-mode bios --swap partition --dry-run --yes
 
-echo "[TEST] 9. Dry-run: post-install (all 4 profiles)"
-./debian-install.sh post-install --profiles base,server,dev,desktop --desktop gnome --dry-run --yes
+echo "[TEST] 9. Dry-run: post-install (all 5 profiles + laptop optimizations)"
+./debian-install.sh post-install --profiles base,server,dev,desktop,gaming --desktop gnome --laptop --dry-run --yes
 
 echo "[TEST] 10. Dry-run: ISO remastering"
 ./debian-install.sh iso --iso-input /tmp/fake-netinst.iso --iso-output "$TMP_DIR/out.iso" --dry-run --yes
 
-echo "ALL 10 UNIT & DRY-RUN TESTS PASSED!"
+echo "[TEST] 11. Validation: --tpm2 requires --luks"
+if ./debian-install.sh validate --tpm2 2>/dev/null; then
+    echo "[FAIL] Expected --tpm2 without --luks to fail" >&2
+    exit 1
+fi
+
+echo "[TEST] 12. Dry-run: install with --luks --tpm2 --backports-kernel --vm"
+./debian-install.sh install --disk /dev/vda --luks --tpm2 --backports-kernel --vm --profiles base,gaming --dry-run --yes
+
+echo "ALL 12 UNIT & DRY-RUN TESTS PASSED!"

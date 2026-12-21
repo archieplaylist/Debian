@@ -103,8 +103,6 @@ EOF
 
     local kernel_pkg="linux-image-${DEBIAN_ARCH}"
     local -a base_pkgs=(
-        "$kernel_pkg"
-        firmware-linux-free
         locales
         tzdata
         console-setup
@@ -114,8 +112,18 @@ EOF
         systemd-sysv
     )
 
-    if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
-        base_pkgs+=(firmware-linux)
+    local use_bp_kernel="false"
+    if [[ "${USE_BACKPORTS_KERNEL:-false}" == "true" && "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
+        case "$DEBIAN_RELEASE" in
+            bookworm|trixie|stable|oldstable) use_bp_kernel="true" ;;
+        esac
+    fi
+
+    if [[ "$use_bp_kernel" != "true" ]]; then
+        base_pkgs+=("$kernel_pkg" firmware-linux-free)
+        if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
+            base_pkgs+=(firmware-linux)
+        fi
     fi
 
     if is_profile_enabled "desktop"; then
@@ -129,6 +137,15 @@ EOF
     fi
 
     run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${base_pkgs[@]}"
+
+    if [[ "$use_bp_kernel" == "true" ]]; then
+        log_info "Installing newer kernel & firmware from ${DEBIAN_RELEASE}-backports..."
+        local -a bp_pkgs=("$kernel_pkg" firmware-linux-free)
+        if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
+            bp_pkgs+=(firmware-linux)
+        fi
+        run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t "${DEBIAN_RELEASE}-backports" "${bp_pkgs[@]}"
+    fi
 
     # Timezone & Locale
     run_cmd chroot "$target" ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
@@ -243,6 +260,7 @@ run_from_scratch_install() {
     _mount_chroot_binds
     _configure_base_system
     install_bootloader
+    enroll_tpm2_luks
     _handoff_post_install
 
     log_ok "From-scratch Debian ${DEBIAN_RELEASE} installation complete! You may now reboot."

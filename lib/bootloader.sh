@@ -25,11 +25,19 @@ install_bootloader() {
     fi
 
     [[ "${USE_LUKS:-false}" == "true" ]] && pkgs+=(cryptsetup cryptsetup-initramfs)
+    [[ "${ENABLE_TPM2:-false}" == "true" ]] && pkgs+=(systemd-cryptsetup tpm2-tools)
     [[ "${USE_LVM:-false}" == "true" ]]  && pkgs+=(lvm2)
     [[ "${FILESYSTEM:-ext4}" == "btrfs" ]] && pkgs+=(btrfs-progs)
     [[ "${FILESYSTEM:-ext4}" == "xfs" ]]   && pkgs+=(xfsprogs)
 
     run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+
+    # Fast GRUB boot timeout (1s) + optional gaming kernel params
+    local grub_extra="GRUB_TIMEOUT=1"$'\n'
+    if is_profile_enabled "gaming"; then
+        grub_extra+='GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} split_lock_detect=off"'$'\n'
+    fi
+    printf '%s' "$grub_extra" | write_file_content "${target}/etc/default/grub.d/90-debian-install.cfg" 0644
 
     if [[ "$mode" == "uefi" ]]; then
         local grub_target="x86_64-efi"

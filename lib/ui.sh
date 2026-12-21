@@ -127,8 +127,14 @@ run_wizard() {
     if [[ "$DEBIAN_RELEASE" == "trixie" || "$DEBIAN_RELEASE" == "bookworm" ]]; then
         if ui_yesno "Backports Repository" "Enable Debian Backports (${DEBIAN_RELEASE}-backports)?" "true"; then
             ENABLE_BACKPORTS="true"
+            if ui_yesno "Backports Kernel" "Install newer Linux kernel & firmware from ${DEBIAN_RELEASE}-backports (recommended for newer laptops)?" "false"; then
+                USE_BACKPORTS_KERNEL="true"
+            else
+                USE_BACKPORTS_KERNEL="false"
+            fi
         else
             ENABLE_BACKPORTS="false"
+            USE_BACKPORTS_KERNEL="false"
         fi
     else
         ENABLE_BACKPORTS="false"
@@ -141,10 +147,11 @@ run_wizard() {
     KEYMAP="$(ui_input "Localization" "Keyboard layout:" "$KEYMAP")"
 
     PROFILES="$(ui_checklist "System Profiles" "Select provisioning profiles to enable:" \
-        "base"    "Core CLI tools, timesync, journald hygiene" "ON" \
+        "base"    "Core CLI tools, zram/sysctl, earlyoom, fstrim, journald" "ON" \
         "server"  "SSH hardening, UFW firewall, fail2ban, unattended-upgrades" "OFF" \
         "dev"     "Build tools, Neovim, modern CLI, Python/containers" "OFF" \
-        "desktop" "Desktop environment, PipeWire, GPU drivers, Flatpak" "OFF")"
+        "desktop" "Desktop environment, PipeWire, GPU drivers, power, Flatpak" "OFF" \
+        "gaming"  "GameMode, Steam, gamescope, low-latency PipeWire, i386 Vulkan" "OFF")"
     [[ -z "$PROFILES" ]] && PROFILES="base"
 
     if is_profile_enabled "desktop"; then
@@ -164,6 +171,12 @@ run_wizard() {
             INSTALL_FLATPAK="true"
         else
             INSTALL_FLATPAK="false"
+        fi
+
+        if ui_yesno "Laptop Power" "Apply laptop lid-switch tuning (suspend on battery, ignore on AC)?" "false"; then
+            ENABLE_LAPTOP="true"
+        else
+            ENABLE_LAPTOP="false"
         fi
     else
         DESKTOP_ENV="none"
@@ -188,8 +201,14 @@ run_wizard() {
 
     if ui_yesno "Disk Encryption" "Enable LUKS2 full-disk encryption?" "false"; then
         USE_LUKS="true"
+        if ui_yesno "TPM2 Auto-Unlock" "Enable TPM2 auto-unlock for LUKS2 (passphrase remains as fallback)?" "false"; then
+            ENABLE_TPM2="true"
+        else
+            ENABLE_TPM2="false"
+        fi
     else
         USE_LUKS="false"
+        ENABLE_TPM2="false"
     fi
 
     if ui_yesno "LVM" "Use LVM (Logical Volume Manager)?" "false"; then

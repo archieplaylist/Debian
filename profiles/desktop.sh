@@ -29,9 +29,12 @@ apply_profile_desktop() {
 
     log_info "Installing desktop environment: ${de}..."
 
-    # Core audio, networking, fonts
+    # Core audio, networking, realtime scheduling, virtual filesystems, fonts
     apt_install \
         network-manager \
+        rtkit \
+        gvfs \
+        udisks2 \
         pipewire \
         pipewire-audio \
         pipewire-pulse \
@@ -41,6 +44,29 @@ apply_profile_desktop() {
         xdg-utils
 
     enable_service NetworkManager
+
+    # Bare-metal power & thermal management (skipped inside VMs)
+    if ! is_vm_guest; then
+        log_info "Installing power-profiles-daemon for CPU governor management..."
+        apt_install power-profiles-daemon
+        enable_service power-profiles-daemon
+
+        if [[ -r /proc/cpuinfo ]] && grep -qi 'GenuineIntel' /proc/cpuinfo; then
+            log_info "Intel CPU detected — installing and enabling thermald..."
+            apt_install thermald
+            enable_service thermald
+        fi
+    fi
+
+    # Laptop lid switch tuning (suspend on battery, ignore on AC power)
+    if [[ "${ENABLE_LAPTOP:-false}" == "true" ]]; then
+        log_info "Applying laptop lid-switch logind configuration..."
+        cat <<'EOF' | write_file_content "/etc/systemd/logind.conf.d/99-laptop.conf" 0644
+[Login]
+HandleLidSwitch=suspend
+HandleLidSwitchExternalPower=ignore
+EOF
+    fi
 
     local -a flatpak_de_pkgs=()
     case "$de" in
