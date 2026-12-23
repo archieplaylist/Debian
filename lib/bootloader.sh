@@ -16,9 +16,9 @@ install_bootloader() {
     local -a pkgs=()
     if [[ "$mode" == "uefi" ]]; then
         if [[ "${DEBIAN_ARCH:-amd64}" == "arm64" ]]; then
-            pkgs+=(grub-efi-arm64 efibootmgr)
+            pkgs+=(grub-efi-arm64 grub-efi-arm64-signed shim-signed efibootmgr)
         else
-            pkgs+=(grub-efi-amd64 efibootmgr)
+            pkgs+=(grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr)
         fi
     else
         pkgs+=(grub-pc)
@@ -42,12 +42,14 @@ install_bootloader() {
     if [[ "$mode" == "uefi" ]]; then
         local grub_target="x86_64-efi"
         [[ "${DEBIAN_ARCH:-amd64}" == "arm64" ]] && grub_target="arm64-efi"
+        # Install signed shim + GRUB to both NVRAM entry (EFI/debian) and fallback path (EFI/BOOT/BOOTX64.EFI)
         run_cmd chroot "$target" grub-install \
             --target="$grub_target" \
             --efi-directory=/boot/efi \
             --bootloader-id=debian \
+            --uefi-secure-boot \
             --recheck \
-            --removable
+            --force-extra-removable
     else
         run_cmd chroot "$target" grub-install --target=i386-pc --recheck "$disk"
     fi

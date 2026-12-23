@@ -14,7 +14,6 @@ apply_profile_dev() {
         jq \
         fzf \
         bat \
-        neovim \
         tree \
         shellcheck \
         python3 \
