@@ -295,6 +295,8 @@ generate_fstab_and_crypttab() {
             mnt="${entry#*:}"
             fstab_lines+="UUID=${root_uuid}  ${mnt}  btrfs  ${BTRFS_MOUNT_OPTS},subvol=${subvol}  0  0\n"
         done
+    elif [[ "$FILESYSTEM" == "xfs" ]]; then
+        fstab_lines+="UUID=${root_uuid}  /  xfs  defaults,noatime  0  0\n"
     else
         fstab_lines+="UUID=${root_uuid}  /  ${FILESYSTEM}  defaults,noatime  0  1\n"
     fi

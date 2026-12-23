@@ -99,7 +99,7 @@ ff02::1     ip6-allnodes
 ff02::2     ip6-allrouters
 EOF
 
-    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get update
+    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update
 
     local kernel_pkg="linux-image-${DEBIAN_ARCH}"
     local -a base_pkgs=(
@@ -110,7 +110,10 @@ EOF
         sudo
         ca-certificates
         systemd-sysv
+        zstd
     )
+    [[ "${FILESYSTEM:-ext4}" == "xfs" ]]   && base_pkgs+=(xfsprogs)
+    [[ "${FILESYSTEM:-ext4}" == "btrfs" ]] && base_pkgs+=(btrfs-progs)
 
     local use_bp_kernel="false"
     if [[ "${USE_BACKPORTS_KERNEL:-false}" == "true" && "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
@@ -136,7 +139,7 @@ EOF
         base_pkgs+=(openssh-server)
     fi
 
-    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${base_pkgs[@]}"
+    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y --no-install-recommends "${base_pkgs[@]}"
 
     if [[ "$use_bp_kernel" == "true" ]]; then
         log_info "Installing newer kernel & firmware from ${DEBIAN_RELEASE}-backports..."
@@ -144,12 +147,12 @@ EOF
         if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
             bp_pkgs+=(firmware-linux)
         fi
-        run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t "${DEBIAN_RELEASE}-backports" "${bp_pkgs[@]}"
+        run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y --no-install-recommends -t "${DEBIAN_RELEASE}-backports" "${bp_pkgs[@]}"
     fi
 
     # Timezone & Locale
     run_cmd chroot "$target" ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
-    run_cmd chroot "$target" dpkg-reconfigure -f noninteractive tzdata
+    run_cmd chroot "$target" env LC_ALL=C.UTF-8 dpkg-reconfigure -f noninteractive tzdata
 
     printf '%s UTF-8\n' "$LOCALE" | write_file_content "${target}/etc/locale.gen" 0644
     printf 'LANG=%s\n' "$LOCALE" | write_file_content "${target}/etc/default/locale" 0644
