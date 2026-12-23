@@ -219,7 +219,7 @@ _run_wizard_legacy() {
     if is_profile_enabled "desktop"; then
         DESKTOP_ENV="$(ui_menu "Desktop Environment" "Choose desktop environment:" \
             "gnome" "GNOME (minimal gnome-core + GDM3)" \
-            "kde"   "KDE Plasma (minimal kde-plasma-desktop + SDDM)" \
+            "kde"   "KDE Plasma (kde-standard + SDDM)" \
             "xfce"  "XFCE (lightweight xfce4 + LightDM)")"
 
         GPU_DRIVER="$(ui_menu "GPU Drivers" "Select GPU driver / firmware strategy:" \

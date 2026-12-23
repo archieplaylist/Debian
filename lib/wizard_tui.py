@@ -854,7 +854,7 @@ class WizardTUI:
                     "Desktop Environment",
                     [
                         ("gnome", "gnome", "GNOME (minimal gnome-core + GDM3)"),
-                        ("kde",   "kde",   "KDE Plasma (minimal kde-plasma-desktop + SDDM)"),
+                        ("kde",   "kde",   "KDE Plasma (kde-standard + SDDM)"),
                         ("xfce",  "xfce",  "XFCE (lightweight xfce4 + LightDM)"),
                     ],
                     current_key=de,

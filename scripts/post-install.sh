@@ -25,6 +25,11 @@ apt_install() {
     run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
 }
 
+apt_install_with_recommends() {
+    apt_update_once
+    run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+}
+
 # Enable a systemd unit safely (works in live systems, chroots, and containers)
 enable_service() {
     local svc="$1"
