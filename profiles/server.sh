@@ -7,7 +7,6 @@ apply_profile_server() {
         openssh-server \
         ufw \
         fail2ban \
-        unattended-upgrades \
         apt-listchanges
 
     # SSH hardening drop-in
@@ -67,6 +66,10 @@ EOF
 }
 
 _install_container_runtime_if_needed() {
+    if [[ "${CONTAINER_RUNTIME:-none}" == "docker" ]] && is_profile_enabled "dev"; then
+        log_info "Deferring Docker installation to dev profile (official Docker CE rootless)."
+        return 0
+    fi
     case "${CONTAINER_RUNTIME:-none}" in
         docker)
             log_info "Installing Docker Engine (docker.io)..."

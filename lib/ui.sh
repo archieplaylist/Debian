@@ -196,7 +196,7 @@ run_wizard() {
     if is_profile_enabled "server" || is_profile_enabled "dev"; then
         CONTAINER_RUNTIME="$(ui_menu "Container Runtime" "Install a container runtime?" \
             "none"   "None" \
-            "docker" "Docker Engine (docker.io)" \
+            "docker" "Docker Engine (official Docker CE rootless in dev)" \
             "podman" "Podman (rootless-capable)")"
     fi
 
