@@ -15,7 +15,7 @@ A modular, strict-Bash (`set -euo pipefail`) suite for installing and provisioni
   - `office`: Full `libreoffice` suite with desktop environment integration (`libreoffice-gtk3` or `libreoffice-kf6`/`kf5`).
   - `work`: `chromium`, `dbeaver-ce` (official DBeaver APT repo), `filezilla`, and `remmina` (with RDP, VNC, and Secret plugins).
 - **`preseed.cfg` Generator & ISO Remastering**: Renders validated Debian Installer preseed files from the same config (with optional `late_command` handoff to `post-install`) and can bake `preseed.cfg` into a hybrid BIOS+UEFI bootable Debian `netinst` ISO.
-- **Interactive TUI Wizard & Dry-Run Mode**: `whiptail` wizard (with plain-text Bash fallback) that exports reusable `.conf` files, plus `--dry-run` across every destructive workflow.
+- **`archinstall`-Style Interactive TUI Wizard & Dry-Run Mode**: Full-screen Python 3 stdlib `curses` dashboard (non-linear hub-and-spoke menu, live `lsblk` disk picker, searchable timezone selector, Space-toggleable profile checklist, optional masked password/LUKS entry, and Review & Run screen with dry-run toggle), with automatic `whiptail`/Bash fallback.
 - **Security by Default**: Plaintext passwords are never stored in config files or `preseed.cfg`. Credentials use SHA-512 crypt hashes (`$6$...`), gitignored `config/secrets.conf`, environment variables, or runtime prompts.
 
 ---
@@ -188,7 +188,8 @@ sudo ./debian-install.sh post-install -c config/my-server.conf --profiles base,s
 ├── lib/
 │   ├── common.sh                   # Logging, run_cmd (--dry-run), cleanup traps
 │   ├── config.sh                   # Safe KV parser, validation, secret resolver
-│   ├── ui.sh                       # whiptail TUI wizard + Bash fallback
+│   ├── ui.sh                       # Wizard dispatcher + whiptail/Bash fallback
+│   ├── wizard_tui.py               # archinstall-style Python 3 stdlib curses TUI
 │   ├── storage.sh                  # sgdisk, LUKS2, LVM, ext4/btrfs/xfs, swap, fstab
 │   └── bootloader.sh               # GRUB-EFI / GRUB-PC + initramfs setup
 ├── scripts/

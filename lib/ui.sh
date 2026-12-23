@@ -10,6 +10,54 @@ _has_whiptail() {
     command -v whiptail >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]
 }
 
+_has_python_curses() {
+    [[ -t 0 && -t 1 ]] \
+        && command -v python3 >/dev/null 2>&1 \
+        && [[ -f "${REPO_ROOT}/lib/wizard_tui.py" ]] \
+        && python3 -c 'import curses' >/dev/null 2>&1
+}
+
+_run_wizard_curses() {
+    local tmp_in tmp_out tmp_sec tmp_act
+    tmp_in="$(mktemp -t debian-wizard-in.XXXXXX)"
+    tmp_out="$(mktemp -t debian-wizard-out.XXXXXX)"
+    tmp_sec="$(mktemp -t debian-wizard-sec.XXXXXX)"
+    tmp_act="$(mktemp -t debian-wizard-act.XXXXXX)"
+    chmod 600 "$tmp_sec"
+
+    save_config_file "$tmp_in" >/dev/null 2>&1 || save_config_file "$tmp_in"
+
+    local rc=0
+    python3 "${REPO_ROOT}/lib/wizard_tui.py" \
+        --in-conf "$tmp_in" \
+        --out-conf "$tmp_out" \
+        --out-secrets "$tmp_sec" \
+        --out-action "$tmp_act" \
+        --dry-run "${DRY_RUN:-false}" || rc=$?
+
+    WIZARD_NEXT_CMD="exit"
+    if (( rc == 0 )) && [[ -s "$tmp_out" ]]; then
+        _parse_kv_file "$tmp_out" "config"
+        if [[ -s "$tmp_sec" ]]; then
+            _parse_kv_file "$tmp_sec" "secrets"
+            export USER_PASSWORD_HASH="${USER_PASSWORD_HASH:-}"
+            export ROOT_PASSWORD_HASH="${ROOT_PASSWORD_HASH:-}"
+            export LUKS_PASSPHRASE="${LUKS_PASSPHRASE:-}"
+        fi
+        if [[ -f "$tmp_act" ]]; then
+            local line
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                case "$line" in
+                    ACTION=*)  WIZARD_NEXT_CMD="${line#ACTION=}" ;;
+                    DRY_RUN=*) DRY_RUN="${line#DRY_RUN=}"; export DRY_RUN ;;
+                esac
+            done < "$tmp_act"
+        fi
+    fi
+
+    rm -f "$tmp_in" "$tmp_out" "$tmp_sec" "$tmp_act"
+}
+
 ui_input() {
     local title="$1"
     local prompt="$2"
@@ -119,8 +167,8 @@ ui_checklist() {
     fi
 }
 
-run_wizard() {
-    log_info "Starting Debian Installation Suite interactive wizard..."
+_run_wizard_legacy() {
+    log_info "Starting Debian Installation Suite interactive wizard (whiptail/bash fallback)..."
 
     DEBIAN_RELEASE="$(ui_menu "Debian Release" "Choose target Debian release:" \
         "trixie"   "Debian 13 (stable - recommended)" \
@@ -256,5 +304,14 @@ run_wizard() {
         "post-install" "Run post-install provisioning on this machine" \
         "install"      "Run from-scratch disk installer now")"
 
-    printf '%s' "$next_action"
+    WIZARD_NEXT_CMD="$next_action"
+}
+
+run_wizard() {
+    WIZARD_NEXT_CMD="exit"
+    if _has_python_curses; then
+        _run_wizard_curses
+    else
+        _run_wizard_legacy
+    fi
 }

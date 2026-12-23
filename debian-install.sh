@@ -20,7 +20,7 @@ Usage:
   ./debian-install.sh <command> [options]
 
 Commands:
-  wizard        Interactive TUI configuration wizard (whiptail + bash fallback)
+  wizard        archinstall-style interactive TUI wizard (Python curses + whiptail/bash fallback)
   install       From-scratch disk installation via debootstrap (run from live ISO)
   post-install  Idempotent post-install provisioning (base, server, dev, desktop)
   preseed       Generate and validate a Debian Installer preseed.cfg
@@ -148,13 +148,13 @@ main() {
     [[ -n "$ov_iso_out" ]]     && ISO_OUTPUT="$ov_iso_out"
 
     if [[ "$cmd" == "wizard" ]]; then
-        local next_cmd
-        next_cmd="$(run_wizard)"
-        if [[ "$next_cmd" == "exit" || -z "$next_cmd" ]]; then
+        WIZARD_NEXT_CMD=""
+        run_wizard
+        if [[ "$WIZARD_NEXT_CMD" == "exit" || -z "$WIZARD_NEXT_CMD" ]]; then
             log_ok "Wizard finished."
             exit 0
         fi
-        cmd="$next_cmd"
+        cmd="$WIZARD_NEXT_CMD"
     fi
 
     case "$cmd" in
