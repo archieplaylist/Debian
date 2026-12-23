@@ -43,6 +43,7 @@ Quick Overrides:
       --no-backports         Disable Debian Backports repository
       --backports-kernel     Install newer kernel & firmware from backports
       --disk <device>        Target disk for 'install' (e.g., /dev/vda)
+      --user <name>          Primary username (prompted interactively if unset)
       --fs <type>            Root filesystem: ext4 | btrfs | xfs
       --boot-mode <mode>     Boot mode: auto | uefi | bios
       --luks                 Enable LUKS2 full-disk encryption
@@ -84,7 +85,7 @@ main() {
     local secrets_file=""
 
     # Deferred CLI overrides (applied after config file load)
-    local ov_release="" ov_backports="" ov_bp_kernel="" ov_disk="" ov_fs="" ov_boot="" ov_luks="" ov_tpm2="" ov_lvm=""
+    local ov_release="" ov_backports="" ov_bp_kernel="" ov_disk="" ov_user="" ov_fs="" ov_boot="" ov_luks="" ov_tpm2="" ov_lvm=""
     local ov_swap="" ov_profiles="" ov_desktop="" ov_laptop="" ov_vm="" ov_preseed_out=""
     local ov_iso_in="" ov_iso_out=""
 
@@ -102,6 +103,7 @@ main() {
             --no-backports)   ov_backports="false"; shift ;;
             --backports-kernel) ov_bp_kernel="true"; shift ;;
             --disk)           ov_disk="${2:?Missing value for $1}"; shift 2 ;;
+            --user|--username) ov_user="${2:?Missing value for $1}"; shift 2 ;;
             --fs)             ov_fs="${2:?Missing value for $1}"; shift 2 ;;
             --boot-mode)      ov_boot="${2:?Missing value for $1}"; shift 2 ;;
             --luks)           ov_luks="true"; shift ;;
@@ -130,6 +132,7 @@ main() {
     [[ -n "$ov_backports" ]]   && ENABLE_BACKPORTS="$ov_backports"
     [[ -n "$ov_bp_kernel" ]]   && USE_BACKPORTS_KERNEL="$ov_bp_kernel"
     [[ -n "$ov_disk" ]]        && TARGET_DISK="$ov_disk"
+    [[ -n "$ov_user" ]]        && USERNAME="$ov_user"
     [[ -n "$ov_fs" ]]          && FILESYSTEM="$ov_fs"
     [[ -n "$ov_boot" ]]        && BOOT_MODE="$ov_boot"
     [[ -n "$ov_luks" ]]        && USE_LUKS="$ov_luks"

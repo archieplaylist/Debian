@@ -249,6 +249,7 @@ run_from_scratch_install() {
     fi
 
     validate_target_disk
+    resolve_user_identity
     resolve_secrets "true" "$USE_LUKS"
 
     partition_disk

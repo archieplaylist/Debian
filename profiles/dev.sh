@@ -39,7 +39,7 @@ apply_profile_dev() {
                 if command -v enable_service >/dev/null 2>&1; then
                     enable_service docker
                 fi
-                if id -u "${USERNAME}" >/dev/null 2>&1; then
+                if [[ -n "${USERNAME:-}" ]] && id -u "${USERNAME}" >/dev/null 2>&1; then
                     run_cmd usermod -aG docker "${USERNAME}"
                 fi
                 ;;

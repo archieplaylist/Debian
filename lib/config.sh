@@ -253,8 +253,8 @@ validate_config() {
         errors=$((errors + 1))
     fi
 
-    if [[ ! "${USERNAME:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-        log_error "Invalid USERNAME: '${USERNAME:-}'"
+    if [[ -n "${USERNAME:-}" ]] && ! is_valid_username "${USERNAME}"; then
+        log_error "Invalid USERNAME: '${USERNAME}' (must match ^[a-z_][a-z0-9_-]{0,31}\$ and cannot be 'root')"
         errors=$((errors + 1))
     fi
 
@@ -288,6 +288,39 @@ validate_config() {
     fi
 
     log_debug "Configuration validated successfully (context=$context)."
+}
+
+is_valid_username() {
+    local name="${1:-}"
+    [[ -n "$name" && "$name" != "root" && "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+}
+
+# Ensure USERNAME is set (prompting interactively if unset) and default USER_FULLNAME to USERNAME.
+resolve_user_identity() {
+    if [[ -z "${USERNAME:-}" ]]; then
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            USERNAME="dryrun-user"
+            log_warn "[DRY-RUN] USERNAME not set; using placeholder '${USERNAME}'."
+        elif [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
+            die "USERNAME is required in --non-interactive mode (set via --user or config file)."
+        else
+            local entered=""
+            while true; do
+                read -r -p "Enter primary username: " entered
+                if is_valid_username "$entered"; then
+                    USERNAME="$entered"
+                    break
+                fi
+                log_warn "Invalid username '${entered}'. Use lowercase letters, digits, '_' or '-', starting with a letter or '_' (and not 'root')."
+            done
+        fi
+    elif ! is_valid_username "${USERNAME}"; then
+        die "Invalid USERNAME: '${USERNAME}' (must match ^[a-z_][a-z0-9_-]{0,31}\$ and cannot be 'root')."
+    fi
+
+    if [[ -z "${USER_FULLNAME:-}" ]]; then
+        USER_FULLNAME="${USERNAME}"
+    fi
 }
 
 # Hash a plaintext password in memory using openssl or mkpasswd

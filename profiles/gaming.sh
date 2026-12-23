@@ -31,7 +31,7 @@ start=powerprofilesctl set performance
 end=powerprofilesctl set balanced
 EOF
 
-    if id -u "${USERNAME}" >/dev/null 2>&1; then
+    if [[ -n "${USERNAME:-}" ]] && id -u "${USERNAME}" >/dev/null 2>&1; then
         if getent group gamemode >/dev/null 2>&1; then
             run_cmd usermod -aG gamemode "${USERNAME}"
         fi

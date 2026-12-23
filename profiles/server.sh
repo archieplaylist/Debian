@@ -72,7 +72,7 @@ _install_container_runtime_if_needed() {
             log_info "Installing Docker Engine (docker.io)..."
             apt_install docker.io docker-compose
             enable_service docker
-            if id -u "${USERNAME}" >/dev/null 2>&1; then
+            if [[ -n "${USERNAME:-}" ]] && id -u "${USERNAME}" >/dev/null 2>&1; then
                 run_cmd usermod -aG docker "${USERNAME}"
             fi
             ;;

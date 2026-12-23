@@ -145,6 +145,7 @@ run_generate_preseed() {
     local tmpl="${REPO_ROOT}/templates/preseed.cfg.tmpl"
     [[ -f "$tmpl" ]] || die "Preseed template not found: $tmpl"
 
+    resolve_user_identity
     resolve_secrets "true" "false"
 
     # Parse mirror host and path from DEBIAN_MIRROR (e.g. http://deb.debian.org/debian)

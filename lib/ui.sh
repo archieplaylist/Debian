@@ -19,8 +19,12 @@ ui_input() {
     if _has_whiptail; then
         result="$(whiptail --title "$title" --inputbox "$prompt" 10 68 "$default_val" 3>&1 1>&2 2>&3)" || return 1
     else
-        read -r -p "${prompt} [${default_val}]: " result
-        [[ -z "$result" ]] && result="$default_val"
+        if [[ -n "$default_val" ]]; then
+            read -r -p "${prompt} [${default_val}]: " result
+            [[ -z "$result" ]] && result="$default_val"
+        else
+            read -r -p "${prompt} " result
+        fi
     fi
     printf '%s' "$result"
 }
@@ -141,7 +145,14 @@ run_wizard() {
     fi
 
     HOSTNAME="$(ui_input "System Identity" "Hostname:" "$HOSTNAME")"
-    USERNAME="$(ui_input "User Account" "Primary username:" "$USERNAME")"
+    while true; do
+        USERNAME="$(ui_input "User Account" "Primary username (required):" "$USERNAME")"
+        if is_valid_username "$USERNAME"; then
+            break
+        fi
+        log_warn "Invalid username '${USERNAME}'. Use lowercase letters, digits, '_' or '-', starting with a letter or '_' (and not 'root')."
+    done
+    [[ -z "${USER_FULLNAME:-}" ]] && USER_FULLNAME="$USERNAME"
     TIMEZONE="$(ui_input "Localization" "Timezone (e.g. UTC, America/New_York, Asia/Jakarta):" "$TIMEZONE")"
     LOCALE="$(ui_input "Localization" "System locale:" "$LOCALE")"
     KEYMAP="$(ui_input "Localization" "Keyboard layout:" "$KEYMAP")"
