@@ -228,7 +228,13 @@ run_from_scratch_install() {
     require_root
     setup_cleanup_trap
 
-    local -a req_tools=(debootstrap sgdisk wipefs partprobe blkid chroot)
+    detect_boot_mode
+
+    local -a req_tools=(debootstrap sgdisk wipefs partprobe blkid chroot openssl)
+    [[ "$RESOLVED_BOOT_MODE" == "uefi" ]] && req_tools+=(mkfs.fat)
+    if [[ "${USE_LUKS:-false}" == "true" || "${USE_LVM:-false}" == "true" ]]; then
+        req_tools+=(mkfs.ext4)
+    fi
     [[ "${USE_LUKS:-false}" == "true" ]] && req_tools+=(cryptsetup)
     [[ "${USE_LVM:-false}" == "true" ]]  && req_tools+=(pvcreate vgcreate lvcreate)
     case "$FILESYSTEM" in
@@ -236,9 +242,12 @@ run_from_scratch_install() {
         btrfs) req_tools+=(mkfs.btrfs btrfs) ;;
         xfs)   req_tools+=(mkfs.xfs) ;;
     esac
-    require_cmds "${req_tools[@]}"
+    ensure_host_cmds "${req_tools[@]}"
 
-    detect_boot_mode
+    if [[ "${USE_LUKS:-false}" == "true" && "${ENABLE_TPM2:-false}" == "true" ]]; then
+        ensure_optional_host_cmds systemd-cryptenroll
+    fi
+
     validate_target_disk
     resolve_secrets "true" "$USE_LUKS"
 

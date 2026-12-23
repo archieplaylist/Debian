@@ -15,6 +15,7 @@ LOG_FILE="${LOG_FILE:-}"
 
 # Cleanup stack (LIFO)
 declare -a _CLEANUP_CMDS=()
+_HOST_APT_UPDATED="${_HOST_APT_UPDATED:-false}"
 
 # ANSI color codes (disabled if stdout is not a TTY)
 if [[ -t 1 ]]; then
@@ -149,21 +150,178 @@ require_root() {
     fi
 }
 
-require_cmds() {
-    local missing=()
+_cmd_to_debian_pkg() {
+    case "$1" in
+        debootstrap)              printf 'debootstrap' ;;
+        sgdisk)                   printf 'gdisk' ;;
+        partprobe)                printf 'parted' ;;
+        wipefs|blkid|lsblk|findmnt|mkswap|swapon|swapoff|fallocate)
+                                  printf 'util-linux' ;;
+        chroot)                   printf 'coreutils' ;;
+        cryptsetup)               printf 'cryptsetup' ;;
+        pvcreate|vgcreate|lvcreate|vgchange)
+                                  printf 'lvm2' ;;
+        mkfs.ext4)                printf 'e2fsprogs' ;;
+        mkfs.btrfs|btrfs)         printf 'btrfs-progs' ;;
+        mkfs.xfs)                 printf 'xfsprogs' ;;
+        mkfs.fat)                 printf 'dosfstools' ;;
+        openssl)                  printf 'openssl' ;;
+        systemd-cryptenroll)      printf 'systemd-cryptsetup' ;;
+        xorriso)                  printf 'xorriso' ;;
+        cpio)                     printf 'cpio' ;;
+        gzip|gunzip)              printf 'gzip' ;;
+        whiptail)                 printf 'whiptail' ;;
+        debconf-set-selections)   printf 'debconf-utils' ;;
+        *)                        return 1 ;;
+    esac
+}
+
+_array_contains() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        [[ "$item" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
+_collect_missing_cmds() {
+    local -n _out_missing="$1"
+    shift
+    _out_missing=()
     local cmd
     for cmd in "$@"; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
-            missing+=("$cmd")
+            if (( ${#_out_missing[@]} == 0 )) || ! _array_contains "$cmd" "${_out_missing[@]}"; then
+                _out_missing+=("$cmd")
+            fi
         fi
     done
+}
+
+_resolve_debian_pkgs() {
+    local -n _out_pkgs="$1"
+    shift
+    _out_pkgs=()
+    local cmd pkg
+    for cmd in "$@"; do
+        if pkg="$(_cmd_to_debian_pkg "$cmd")"; then
+            if (( ${#_out_pkgs[@]} == 0 )) || ! _array_contains "$pkg" "${_out_pkgs[@]}"; then
+                _out_pkgs+=("$pkg")
+            fi
+        fi
+    done
+}
+
+require_cmds() {
+    local -a missing=()
+    _collect_missing_cmds missing "$@"
 
     if (( ${#missing[@]} > 0 )); then
         if [[ "${DRY_RUN:-false}" == "true" ]]; then
             log_warn "Missing commands (ignored in --dry-run): ${missing[*]}"
             return 0
         fi
+        local -a pkgs=()
+        _resolve_debian_pkgs pkgs "${missing[@]}"
+        if (( ${#pkgs[@]} > 0 )); then
+            die "Missing required command(s): ${missing[*]} (install on Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y ${pkgs[*]})"
+        fi
         die "Missing required command(s): ${missing[*]}"
+    fi
+}
+
+# Ensure required host commands exist, auto-installing missing Debian packages via apt-get when available.
+ensure_host_cmds() {
+    local -a missing=()
+    _collect_missing_cmds missing "$@"
+    (( ${#missing[@]} == 0 )) && return 0
+
+    local -a pkgs=()
+    _resolve_debian_pkgs pkgs "${missing[@]}"
+
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        if (( ${#pkgs[@]} > 0 )); then
+            log_info "Missing host command(s): ${missing[*]}; would install package(s): ${pkgs[*]}"
+            if [[ "${_HOST_APT_UPDATED}" != "true" ]]; then
+                run_cmd env DEBIAN_FRONTEND=noninteractive apt-get update
+                _HOST_APT_UPDATED="true"
+            fi
+            run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+        else
+            log_warn "Missing commands (ignored in --dry-run): ${missing[*]}"
+        fi
+        return 0
+    fi
+
+    if command -v apt-get >/dev/null 2>&1 && (( ${#pkgs[@]} > 0 )); then
+        log_info "Missing host command(s): ${missing[*]}; installing package(s): ${pkgs[*]}"
+        if [[ "${_HOST_APT_UPDATED}" != "true" ]]; then
+            if ! env DEBIAN_FRONTEND=noninteractive apt-get update; then
+                die "Failed to run 'apt-get update' while installing missing host package(s): ${pkgs[*]}. Check network/APT sources or install manually."
+            fi
+            _HOST_APT_UPDATED="true"
+        fi
+        if ! env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"; then
+            die "Failed to install required host package(s): ${pkgs[*]}. Check network/APT sources or install manually: apt-get install -y ${pkgs[*]}"
+        fi
+    fi
+
+    require_cmds "$@"
+}
+
+# Best-effort auto-install for optional host commands (warns instead of aborting if unavailable).
+ensure_optional_host_cmds() {
+    local -a missing=()
+    _collect_missing_cmds missing "$@"
+    (( ${#missing[@]} == 0 )) && return 0
+
+    local -a pkgs=()
+    _resolve_debian_pkgs pkgs "${missing[@]}"
+    if (( ${#pkgs[@]} == 0 )); then
+        log_warn "Optional host command(s) not found: ${missing[*]} (continuing)."
+        return 0
+    fi
+
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "Optional host command(s) missing: ${missing[*]}; would install package(s): ${pkgs[*]}"
+        if [[ "${_HOST_APT_UPDATED}" != "true" ]]; then
+            run_cmd env DEBIAN_FRONTEND=noninteractive apt-get update
+            _HOST_APT_UPDATED="true"
+        fi
+        run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+        return 0
+    fi
+
+    if ! command -v apt-get >/dev/null 2>&1; then
+        log_warn "Optional host command(s) not found: ${missing[*]} (package(s): ${pkgs[*]}); continuing."
+        return 0
+    fi
+
+    if [[ "${_HOST_APT_UPDATED}" != "true" ]]; then
+        if ! env DEBIAN_FRONTEND=noninteractive apt-get update; then
+            log_warn "Failed to run 'apt-get update' for optional host package(s): ${pkgs[*]}; continuing."
+            return 0
+        fi
+        _HOST_APT_UPDATED="true"
+    fi
+
+    local -a avail_pkgs=()
+    local pkg
+    for pkg in "${pkgs[@]}"; do
+        if apt-cache show "$pkg" >/dev/null 2>&1; then
+            avail_pkgs+=("$pkg")
+        else
+            log_warn "Optional host package '${pkg}' is not available in APT; skipping."
+        fi
+    done
+
+    if (( ${#avail_pkgs[@]} > 0 )); then
+        log_info "Installing optional host package(s): ${avail_pkgs[*]}"
+        if ! env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${avail_pkgs[@]}"; then
+            log_warn "Failed to install optional host package(s): ${avail_pkgs[*]}; continuing."
+        fi
     fi
 }
 
