@@ -8,9 +8,12 @@ A modular, strict-Bash (`set -euo pipefail`) suite for installing and provisioni
 - **Idempotent Post-Install Provisioning**: Composable role profiles:
   - `base`: Core CLI tools, Debian Backports repo (`<release>-backports` via DEB822, toggleable with `--no-backports`), `earlyoom`, `zram-tools` (100% bare metal / 25% VM), `sysctl` memory/VFS cache tuning, weekly `fstrim.timer`, `smartd` (bare metal), VM guest agents (`qemu-guest-agent`/`spice-vdagent`), `systemd-timesyncd`, `journald` cap (500M / 14d), and `tmpfiles` browser/thumbnail cache cleanup.
   - `server`: Hardened `openssh-server`, `ufw` firewall, `fail2ban`, `unattended-upgrades`, optional Docker/Podman.
-  - `dev`: Build toolchain, Neovim, modern CLI (`ripgrep`, `fd-find`, `bat`, `fzf`, `jq`, `shellcheck`), Python3/pipx, optional Docker/Podman.
+  - `dev`: Build toolchain, VS Code (official Microsoft APT repo), Node.js 24 LTS (NodeSource), modern CLI (`ripgrep`, `fd-find`, `bat`, `fzf`, `jq`, `shellcheck`), Python3/pipx, optional official Docker CE (rootless) or Podman.
   - `desktop`: Minimal **GNOME**, **KDE Plasma**, or **XFCE**, PipeWire audio, `rtkit`, `power-profiles-daemon` & `thermald` (bare metal), optional laptop lid-switch tuning (`--laptop`), auto/explicit GPU drivers & non-free firmware (`intel`, `amd`, `nvidia`), and **Flatpak + Flathub**.
   - `gaming`: 32-bit multiarch (`i386`) Mesa/Vulkan, `gamemode` (`renice=-5` + `powerprofilesctl` hooks), `steam-installer`, `gamescope`, `mangohud`, `vm.max_map_count=1048576`, `split_lock_detect=off`, and low-latency 48kHz / 128-quantum PipeWire & WirePlumber configs.
+  - `media`: `ffmpeg`, `mpv`, `vlc`, and the standalone `yt-dlp` binary from GitHub Releases (`/usr/local/bin/yt-dlp`).
+  - `office`: Full `libreoffice` suite with desktop environment integration (`libreoffice-gtk3` or `libreoffice-kf6`/`kf5`).
+  - `work`: `chromium`, `dbeaver-ce` (official DBeaver APT repo), `filezilla`, and `remmina` (with RDP, VNC, and Secret plugins).
 - **`preseed.cfg` Generator & ISO Remastering**: Renders validated Debian Installer preseed files from the same config (with optional `late_command` handoff to `post-install`) and can bake `preseed.cfg` into a hybrid BIOS+UEFI bootable Debian `netinst` ISO.
 - **Interactive TUI Wizard & Dry-Run Mode**: `whiptail` wizard (with plain-text Bash fallback) that exports reusable `.conf` files, plus `--dry-run` across every destructive workflow.
 - **Security by Default**: Plaintext passwords are never stored in config files or `preseed.cfg`. Credentials use SHA-512 crypt hashes (`$6$...`), gitignored `config/secrets.conf`, environment variables, or runtime prompts.
@@ -19,52 +22,158 @@ A modular, strict-Bash (`set -euo pipefail`) suite for installing and provisioni
 
 ## Quick Start
 
-### 1. Prepare Secrets (Optional for Interactive Runs)
+### 1. Clone & Prepare Configuration (Optional)
 
 ```bash
-cp config/secrets.conf.example config/secrets.conf
-chmod 600 config/secrets.conf
-# Generate a SHA-512 hash and paste into USER_PASSWORD_HASH:
-openssl passwd -6
+git clone <repo-url> debian
+cd debian
+chmod +x debian-install.sh
 ```
 
-### 2. Interactive Wizard
+- **Interactive runs** (default): You don't need to create any config or secrets files up front — `install` and `preseed` will prompt you for your **username**, **user password**, and (if `--luks` is enabled) **LUKS2 passphrase**, or you can pass `--user <name>` on the CLI.
+- **Custom config file** (recommended for repeatable builds or setting options like `CONTAINER_RUNTIME="docker"`, `TIMEZONE`, `HOSTNAME`, `SSH_AUTHORIZED_KEYS`):
+  ```bash
+  cp config/default.conf config/my-host.conf
+  # Edit config/my-host.conf, then validate it:
+  ./debian-install.sh validate -c config/my-host.conf
+  ```
+- **Secrets file** (only needed for `--non-interactive` / unattended runs — `config/secrets.conf` is gitignored):
+  ```bash
+  cp config/secrets.conf.example config/secrets.conf
+  chmod 600 config/secrets.conf
+  # Generate a SHA-512 crypt hash ($6$...) and paste into USER_PASSWORD_HASH:
+  openssl passwd -6
+  ```
+
+---
+
+### 2. Interactive Wizard (Easiest Way to Start)
+
+Walks through release, backports, identity, profiles, desktop environment, container runtime (`docker` / `podman`), filesystem, LUKS2/TPM2, LVM, and swap, saves a reusable `.conf`, and can launch `install`, `post-install`, or `preseed` immediately:
 
 ```bash
 ./debian-install.sh wizard
 ```
 
-### 3. Generate a `preseed.cfg` (or Remaster a Netinst ISO)
+---
+
+### 3. From-Scratch Disk Installation (from a Debian Live ISO)
+
+Boot a **Debian Live ISO** with internet access, open a terminal, and identify your target disk first:
 
 ```bash
-# Generate preseed.cfg
-./debian-install.sh preseed --fs btrfs --luks --lvm --profiles base,server --output output/preseed.cfg
+lsblk
+```
 
-# Bake preseed.cfg into an official Debian netinst ISO
+> **Note:** On a Debian/Ubuntu Live ISO, `install` automatically installs any missing host packages (`debootstrap`, `gdisk`, `parted`, `dosfstools`, `e2fsprogs`, `xfsprogs`, `btrfs-progs`, `cryptsetup`, `lvm2`, `openssl`, etc.) via `apt-get`, configures signed **UEFI Secure Boot** (`shim-signed` + `grub-efi-*-signed`) automatically on UEFI systems, and asks you to type the exact disk path to confirm before wiping.
+
+#### Preview with `--dry-run` first (makes no disk changes)
+
+```bash
+sudo ./debian-install.sh install \
+  --disk /dev/sda \
+  --user alice \
+  --fs xfs --luks --lvm \
+  --profiles base,desktop,dev,media,office,work \
+  --desktop kde \
+  --dry-run
+```
+
+#### Example A: Full KDE Workstation (XFS + LUKS2 + LVM)
+
+```bash
+sudo ./debian-install.sh install \
+  --disk /dev/sda \
+  --fs xfs --luks --lvm \
+  --profiles base,desktop,dev,media,office,work \
+  --desktop kde
+```
+*(Omit `--user` to be prompted interactively for your username, password, and LUKS2 passphrase.)*
+
+#### Example B: Modern Laptop / Gaming Rig (Btrfs + LUKS2 + TPM2 + Backports Kernel)
+
+```bash
+sudo ./debian-install.sh install \
+  --disk /dev/nvme0n1 \
+  --user alice \
+  --fs btrfs --luks --tpm2 --laptop --backports-kernel \
+  --profiles base,desktop,dev,gaming,media \
+  --desktop gnome
+```
+
+#### Example C: Install Using a Saved Config File (e.g. with Rootless Docker Enabled)
+
+```bash
+# In config/my-host.conf, set CONTAINER_RUNTIME="docker" (with 'dev' in PROFILES)
+sudo ./debian-install.sh install -c config/my-host.conf --disk /dev/vda --log install.log
+```
+*(When `dev` + `CONTAINER_RUNTIME="docker"` is installed in chroot, official Docker CE is installed and a one-shot systemd user unit finishes `dockerd-rootless-setuptool.sh install` automatically on first boot.)*
+
+---
+
+### 4. Post-Install Provisioning on an Existing Debian System
+
+Run idempotent role profiles on an already-installed Debian machine:
+
+```bash
+# 1. Preview all actions safely
+sudo ./debian-install.sh post-install \
+  --user "$USER" \
+  --profiles base,dev,desktop,media,office,work \
+  --desktop kde \
+  --dry-run
+
+# 2. Apply profiles
+sudo ./debian-install.sh post-install \
+  --user "$USER" \
+  --profiles base,dev,desktop,media,office,work \
+  --desktop kde
+
+# Server example (SSH hardening, UFW, fail2ban, unattended-upgrades)
+sudo ./debian-install.sh post-install -c config/my-server.conf --profiles base,server
+```
+
+---
+
+### 5. Generate `preseed.cfg` & Remaster an Unattended Netinst ISO
+
+```bash
+# Generate and validate preseed.cfg (prompts for username/password if unset)
+./debian-install.sh preseed \
+  --user alice \
+  --fs btrfs --luks --lvm \
+  --profiles base,server \
+  --output output/preseed.cfg
+
+# Bake preseed.cfg into an official Debian netinst ISO (requires xorriso)
 ./debian-install.sh iso \
+  --user alice \
   --iso-input ~/Downloads/debian-13.0.0-amd64-netinst.iso \
   --iso-output output/debian-unattended.iso
 ```
 
-### 4. Run Post-Install Provisioning on an Existing Debian Machine
+---
 
-```bash
-# Preview changes safely
-sudo ./debian-install.sh post-install --profiles base,server,dev --dry-run
+### Common CLI Flags Reference
 
-# Apply profiles
-sudo ./debian-install.sh post-install --profiles base,server,dev
-```
-
-### 5. From-Scratch Disk Installation (from a Live ISO)
-
-```bash
-# Dry-run first to inspect every command
-sudo ./debian-install.sh install --disk /dev/vda --fs btrfs --luks --lvm --profiles base,desktop --desktop gnome --dry-run
-
-# Run installation (prompts for disk confirmation unless --yes is passed)
-sudo ./debian-install.sh install --disk /dev/vda --fs btrfs --luks --lvm --profiles base,desktop --desktop gnome
-```
+| Flag | Description |
+| :--- | :--- |
+| `-c, --config <file>` | Load custom `.conf` overrides (on top of `config/default.conf`) |
+| `-s, --secrets <file>` | Load secrets file (password hashes / LUKS passphrase) |
+| `-n, --dry-run` | Print every planned command without modifying disks or packages |
+| `-y, --yes` | Skip interactive confirmation prompts (e.g. disk wipe confirmation) |
+| `--non-interactive` | Fail instead of prompting for missing input |
+| `--log <file>` | Tee timestamped logs to `<file>` |
+| `--release <name>` | Debian release (`trixie`, `bookworm`, `forky`, `sid`) |
+| `--backports-kernel` | Install newer Linux kernel & firmware from `<release>-backports` |
+| `--disk <device>` | Target block device for `install` (e.g. `/dev/sda`, `/dev/nvme0n1`) |
+| `--user <name>` | Primary username (alias `--username`; prompted if omitted) |
+| `--fs <type>` | Root filesystem: `ext4` \| `btrfs` \| `xfs` |
+| `--luks` / `--tpm2` / `--lvm` | Enable LUKS2 encryption, TPM2 auto-unlock, and/or LVM |
+| `--swap <mode>` | Swap mode: `zram` \| `swapfile` \| `partition` \| `none` |
+| `--profiles <list>` | Comma-separated: `base,server,dev,desktop,gaming,media,office,work` |
+| `--desktop <de>` | Desktop environment: `none` \| `gnome` \| `kde` \| `xfce` |
+| `--laptop` / `--vm` | Enable laptop lid-switch tuning / force VM guest optimizations |
 
 ---
 
@@ -92,7 +201,10 @@ sudo ./debian-install.sh install --disk /dev/vda --fs btrfs --luks --lvm --profi
 │   ├── server.sh
 │   ├── dev.sh
 │   ├── desktop.sh
-│   └── gaming.sh
+│   ├── gaming.sh
+│   ├── media.sh
+│   ├── office.sh
+│   └── work.sh
 ├── templates/
 │   └── preseed.cfg.tmpl
 └── tests/

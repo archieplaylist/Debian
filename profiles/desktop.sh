@@ -76,7 +76,7 @@ EOF
             flatpak_de_pkgs=(gnome-software gnome-software-plugin-flatpak)
             ;;
         kde)
-            apt_install kde-plasma-desktop sddm
+            apt_install kde-standard sddm
             enable_service sddm
             flatpak_de_pkgs=(plasma-discover plasma-discover-backend-flatpak)
             ;;

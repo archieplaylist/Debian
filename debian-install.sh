@@ -50,7 +50,7 @@ Quick Overrides:
       --tpm2                 Enable TPM2 LUKS2 auto-unlock (requires --luks)
       --lvm                  Enable LVM
       --swap <mode>          Swap mode: zram | swapfile | partition | none
-      --profiles <list>      Comma-separated profiles: base,server,dev,desktop,gaming
+      --profiles <list>      Comma-separated profiles: base,server,dev,desktop,gaming,media,office,work
       --desktop <de>         Desktop environment: none | gnome | kde | xfce
       --laptop               Enable laptop lid-switch tuning
       --vm                   Force VM guest optimization mode

@@ -160,9 +160,12 @@ run_wizard() {
     PROFILES="$(ui_checklist "System Profiles" "Select provisioning profiles to enable:" \
         "base"    "Core CLI tools, zram/sysctl, earlyoom, fstrim, journald" "ON" \
         "server"  "SSH hardening, UFW firewall, fail2ban, unattended-upgrades" "OFF" \
-        "dev"     "Build tools, Neovim, modern CLI, Python/containers" "OFF" \
+        "dev"     "Build tools, VS Code, Node.js, Python, rootless Docker/Podman" "OFF" \
         "desktop" "Desktop environment, PipeWire, GPU drivers, power, Flatpak" "OFF" \
-        "gaming"  "GameMode, Steam, gamescope, low-latency PipeWire, i386 Vulkan" "OFF")"
+        "gaming"  "GameMode, Steam, gamescope, low-latency PipeWire, i386 Vulkan" "OFF" \
+        "media"   "ffmpeg, mpv, VLC, and yt-dlp (GitHub release)" "OFF" \
+        "office"  "LibreOffice suite with desktop environment integration" "OFF" \
+        "work"    "Chromium, DBeaver CE, FileZilla, Remmina (RDP/VNC)" "OFF")"
     [[ -z "$PROFILES" ]] && PROFILES="base"
 
     if is_profile_enabled "desktop"; then

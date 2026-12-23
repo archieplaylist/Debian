@@ -229,10 +229,10 @@ validate_config() {
     for p in ${PROFILES:-}; do
         p="${p// /}"
         case "$p" in
-            base|server|dev|desktop|gaming) ;;
+            base|server|dev|desktop|gaming|media|office|work) ;;
             "") ;;
             *)
-                log_error "Unknown profile in PROFILES: '$p' (expected: base, server, dev, desktop, gaming)"
+                log_error "Unknown profile in PROFILES: '$p' (expected: base, server, dev, desktop, gaming, media, office, work)"
                 errors=$((errors + 1))
                 ;;
         esac

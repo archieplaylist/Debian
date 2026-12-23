@@ -39,7 +39,6 @@ apply_profile_base() {
         curl \
         wget \
         git \
-        vim \
         tmux \
         htop \
         gnupg \
@@ -48,7 +47,8 @@ apply_profile_base() {
         unzip \
         less \
         procps \
-        lsof
+        lsof \
+		fastfetch
 
     # Configure systemd-timesyncd if systemd is present
     if [[ -d /etc/systemd ]]; then
