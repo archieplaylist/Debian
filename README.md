@@ -47,12 +47,34 @@ chmod +x debian-install.sh
 
 ---
 
-### 2. Interactive Wizard (Easiest Way to Start)
+### 2. Interactive Wizard or Host Presets (`--host`)
 
-Walks through release, backports, identity, profiles, desktop environment, container runtime (`docker` / `podman`), filesystem, LUKS2/TPM2, LVM, and swap, saves a reusable `.conf`, and can launch `install`, `post-install`, or `preseed` immediately:
+#### Option A: Interactive `archinstall`-Style TUI Wizard
+
+Walks through host presets, release, backports, identity, profiles, desktop environment, container runtime (`docker` / `podman`), filesystem, LUKS2/TPM2, LVM, and swap, saves a reusable `.conf`, and can launch `install`, `post-install`, or `preseed` immediately:
 
 ```bash
 ./debian-install.sh wizard
+```
+
+#### Option B: Declarative Host Presets (`hosts/*.conf`)
+
+Pick a pre-grouped host bundle with `--host <name>` (override any individual setting with `-c custom.conf` or CLI flags like `--desktop gnome` or `--fs xfs`):
+
+| Host (`--host`) | Hostname | Profiles | Desktop | Key Defaults |
+| :--- | :--- | :--- | :--- | :--- |
+| `desktop` | `debdesks` | `base,desktop,dev,gaming,media,office` | `kde` | Rootless Docker CE, bare-metal SMART |
+| `laptop` | `deblappys` | `base,desktop,dev,gaming,media,office` | `kde` | Backports kernel, laptop lid tuning, SMART |
+| `vm` | `debvms` | `base,desktop,media` | `kde` | VM guest mode, LUKS2 enabled, no SMART |
+| `work` | `central8` | `base,desktop,dev,media,office,work` | `kde` | Rootless Docker CE, work apps, bare-metal SMART |
+| `server` | `debserver` | `base,server` | `none` | Headless SSH + UFW + fail2ban + unattended-upgrades |
+
+```bash
+# Install using a host preset from a Live ISO
+sudo ./debian-install.sh install --host work --disk /dev/sda --fs xfs --luks --lvm
+
+# Provision an existing machine using a host preset
+sudo ./debian-install.sh post-install --host laptop --user "$USER"
 ```
 
 ---
@@ -158,7 +180,8 @@ sudo ./debian-install.sh post-install -c config/my-server.conf --profiles base,s
 
 | Flag | Description |
 | :--- | :--- |
-| `-c, --config <file>` | Load custom `.conf` overrides (on top of `config/default.conf`) |
+| `--host <name>` | Load host preset from `hosts/<name>.conf` (`desktop`, `laptop`, `vm`, `work`, `server`) |
+| `-c, --config <file>` | Load custom `.conf` overrides (on top of `default.conf` and `--host`) |
 | `-s, --secrets <file>` | Load secrets file (password hashes / LUKS passphrase) |
 | `-n, --dry-run` | Print every planned command without modifying disks or packages |
 | `-y, --yes` | Skip interactive confirmation prompts (e.g. disk wipe confirmation) |
@@ -185,6 +208,12 @@ sudo ./debian-install.sh post-install -c config/my-server.conf --profiles base,s
 ├── config/
 │   ├── default.conf                # Default non-secret configuration
 │   └── secrets.conf.example        # Template for gitignored config/secrets.conf
+├── hosts/
+│   ├── desktop.conf                # Bare-metal desktop workstation preset
+│   ├── laptop.conf                 # Bare-metal laptop preset (backports kernel + lid tuning)
+│   ├── vm.conf                     # VM guest preset (LUKS2 + VM agents)
+│   ├── work.conf                   # Work workstation preset (dev + work + rootless Docker)
+│   └── server.conf                 # Headless server preset
 ├── lib/
 │   ├── common.sh                   # Logging, run_cmd (--dry-run), cleanup traps
 │   ├── config.sh                   # Safe KV parser, validation, secret resolver

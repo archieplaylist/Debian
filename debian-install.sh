@@ -29,7 +29,8 @@ Commands:
   help          Show this help message
 
 Options:
-  -c, --config <file>        Path to custom .conf file (overrides config/default.conf)
+      --host <name>          Load host preset from hosts/<name>.conf (desktop, laptop, vm, work, server)
+  -c, --config <file>        Path to custom .conf file (overrides default.conf and --host)
   -s, --secrets <file>       Path to secrets.conf file (hashed passwords / LUKS passphrase)
   -n, --dry-run              Print actions without modifying disks, packages, or system files
   -y, --yes                  Skip interactive confirmation prompts
@@ -60,10 +61,10 @@ Quick Overrides:
 
 Examples:
   ./debian-install.sh wizard
-  ./debian-install.sh validate -c config/my-server.conf
-  ./debian-install.sh preseed -c config/my-server.conf --output output/preseed.cfg
-  sudo ./debian-install.sh post-install --profiles base,server,dev --dry-run
-  sudo ./debian-install.sh install -c config/my-host.conf --disk /dev/vda --dry-run
+  ./debian-install.sh validate --host work
+  ./debian-install.sh preseed --host server --output output/preseed.cfg
+  sudo ./debian-install.sh post-install --host work --dry-run
+  sudo ./debian-install.sh install --host laptop --disk /dev/nvme0n1 --dry-run
 EOF
 }
 
@@ -81,6 +82,7 @@ main() {
         exit 0
     fi
 
+    local host_name=""
     local user_config=""
     local secrets_file=""
 
@@ -91,6 +93,7 @@ main() {
 
     while (( $# > 0 )); do
         case "$1" in
+            --host)           host_name="${2:?Missing value for $1}"; shift 2 ;;
             -c|--config)      user_config="${2:?Missing value for $1}"; shift 2 ;;
             -s|--secrets)     secrets_file="${2:?Missing value for $1}"; shift 2 ;;
             -n|--dry-run)     DRY_RUN="true"; shift ;;
@@ -125,7 +128,7 @@ main() {
     export DRY_RUN VERBOSE NON_INTERACTIVE AUTO_YES LOG_FILE
     init_logging
 
-    load_config "$REPO_ROOT" "$user_config" "$secrets_file"
+    load_config "$REPO_ROOT" "$user_config" "$secrets_file" "$host_name"
 
     # Apply CLI overrides
     [[ -n "$ov_release" ]]     && DEBIAN_RELEASE="$ov_release"

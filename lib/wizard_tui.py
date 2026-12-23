@@ -226,11 +226,19 @@ def detect_firmware_hint() -> str:
 
 
 class WizardTUI:
-    def __init__(self, stdscr: "curses._CursesWindow", cfg: Dict[str, str], dry_run: bool) -> None:
+    def __init__(
+        self,
+        stdscr: "curses._CursesWindow",
+        cfg: Dict[str, str],
+        dry_run: bool,
+        hosts_dir: Optional[Path] = None,
+    ) -> None:
         self.stdscr = stdscr
         self.cfg: Dict[str, str] = dict(cfg)
         self.secrets: Dict[str, str] = {}
         self.dry_run: bool = dry_run
+        self.hosts_dir: Optional[Path] = hosts_dir
+        self.selected_host: str = ""
         self.action: str = "exit"
         self.status_msg: str = ""
         self._timezones_cache: Optional[List[str]] = None
@@ -555,6 +563,63 @@ class WizardTUI:
             self._show_message(title, ["Entries did not match. Please try again."], is_error=True)
 
     # --- Submenus ---
+
+    def _discover_hosts(self) -> List[Tuple[str, Path, Dict[str, str]]]:
+        if not self.hosts_dir or not self.hosts_dir.is_dir():
+            return []
+        found: List[Tuple[str, Path, Dict[str, str]]] = []
+        for conf_path in sorted(self.hosts_dir.glob("*.conf")):
+            if conf_path.is_file():
+                found.append((conf_path.stem, conf_path, parse_kv_file(conf_path)))
+        return found
+
+    def _menu_host_preset(self) -> None:
+        hosts = self._discover_hosts()
+        if not hosts:
+            self._show_message("Host Presets", ["No host preset files found in hosts/*.conf."], is_error=True)
+            return
+
+        items: List[Tuple[str, str, str]] = []
+        host_map: Dict[str, Dict[str, str]] = {}
+        for name, _, hcfg in hosts:
+            host_map[name] = hcfg
+            profs = hcfg.get("PROFILES", "base")
+            de = hcfg.get("DESKTOP_ENV", "none")
+            flags = []
+            if hcfg.get("ENABLE_LAPTOP") == "true":
+                flags.append("laptop")
+            if hcfg.get("IS_VM") == "true":
+                flags.append("vm")
+            if hcfg.get("USE_BACKPORTS_KERNEL") == "true":
+                flags.append("bp-kernel")
+            if hcfg.get("USE_LUKS") == "true":
+                flags.append("luks")
+            if hcfg.get("CONTAINER_RUNTIME", "none") != "none":
+                flags.append(hcfg["CONTAINER_RUNTIME"])
+            desc = f"{hcfg.get('HOSTNAME', name)} | {profs} (de:{de}" + (f", {','.join(flags)}" if flags else "") + ")"
+            items.append((name, name, desc))
+        items.append(("__back__", "Back", "Keep current settings"))
+
+        choice = self._select_menu(
+            "Select Host Preset (overlays profiles, desktop & hardware defaults)",
+            items,
+            current_key=self.selected_host or None,
+        )
+        if choice in (None, "__back__"):
+            return
+
+        # Preserve already-entered disk and user identity when switching host presets
+        keep_disk = self.cfg.get("TARGET_DISK", "")
+        keep_user = self.cfg.get("USERNAME", "")
+        keep_full = self.cfg.get("USER_FULLNAME", "")
+        self.cfg.update(host_map[choice])
+        if keep_disk and not host_map[choice].get("TARGET_DISK"):
+            self.cfg["TARGET_DISK"] = keep_disk
+        if keep_user and not host_map[choice].get("USERNAME"):
+            self.cfg["USERNAME"] = keep_user
+        if keep_full and not host_map[choice].get("USER_FULLNAME"):
+            self.cfg["USER_FULLNAME"] = keep_full
+        self.selected_host = choice
 
     def _menu_release(self) -> None:
         while True:
@@ -1054,7 +1119,11 @@ class WizardTUI:
 
         hw_val = f"vm:{self.cfg.get('IS_VM', 'auto')} | laptop:{self.cfg.get('ENABLE_LAPTOP', 'false')} | smartd:{self.cfg.get('ENABLE_SMARTD', 'auto')}"
 
+        host_preset_val = self.selected_host if self.selected_host else "<custom> (pick desktop/laptop/vm/work/server)"
+        host_preset_color = C_OK if self.selected_host else C_ACCENT
+
         return [
+            ("host",     "Host Preset",             host_preset_val, host_preset_color, "Apply a NixOS-style host bundle from hosts/*.conf (preserves disk & user)."),
             ("release",  "Debian Release & Mirror", rel_val,  C_OK,      "Choose Debian release, backports repo/kernel, and APT mirror."),
             ("locales",  "Locales & Timezone",      loc_val,  C_OK,      "Searchable timezone picker, system locale, and keyboard layout."),
             ("storage",  "Disk & Partitioning",     disk_val, disk_color,"Pick target disk (lsblk), filesystem, LUKS2/TPM2, LVM, and swap."),
@@ -1106,7 +1175,9 @@ class WizardTUI:
                 return
             elif ch in (10, 13, curses.KEY_ENTER):
                 key = rows[idx][0]
-                if key == "release":
+                if key == "host":
+                    self._menu_host_preset()
+                elif key == "release":
                     self._menu_release()
                 elif key == "locales":
                     self._menu_locales()
@@ -1136,16 +1207,18 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--out-conf", required=True)
     parser.add_argument("--out-secrets", required=True)
     parser.add_argument("--out-action", required=True)
+    parser.add_argument("--hosts-dir", default="")
     parser.add_argument("--dry-run", default="false")
     args = parser.parse_args(argv)
 
     cfg = parse_kv_file(Path(args.in_conf))
     dry_run = args.dry_run.lower() == "true"
+    hosts_dir = Path(args.hosts_dir) if args.hosts_dir else None
 
     tui_holder: List[WizardTUI] = []
 
     def _entry(stdscr: "curses._CursesWindow") -> None:
-        tui = WizardTUI(stdscr, cfg, dry_run)
+        tui = WizardTUI(stdscr, cfg, dry_run, hosts_dir=hosts_dir)
         tui_holder.append(tui)
         tui.run()
 

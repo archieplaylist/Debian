@@ -92,6 +92,7 @@ load_config() {
     local repo_root="$1"
     local user_config="${2:-}"
     local secrets_file="${3:-}"
+    local host_name="${4:-}"
 
     # Snapshot any pre-set environment overrides for secrets
     local env_user_hash="${USER_PASSWORD_HASH:-}"
@@ -99,6 +100,20 @@ load_config() {
     local env_luks_pass="${LUKS_PASSPHRASE:-}"
 
     _parse_kv_file "${repo_root}/config/default.conf" "config"
+
+    if [[ -n "$host_name" ]]; then
+        local host_file="${repo_root}/hosts/${host_name}.conf"
+        if [[ ! -f "$host_file" ]]; then
+            local -a avail=()
+            local hf
+            for hf in "${repo_root}"/hosts/*.conf; do
+                [[ -f "$hf" ]] && avail+=("$(basename "$hf" .conf)")
+            done
+            die "Unknown host preset '${host_name}' (not found: ${host_file}). Available hosts: ${avail[*]:-none}"
+        fi
+        log_debug "Loading host preset: $host_file"
+        _parse_kv_file "$host_file" "config"
+    fi
 
     if [[ -n "$user_config" ]]; then
         log_debug "Loading user config: $user_config"

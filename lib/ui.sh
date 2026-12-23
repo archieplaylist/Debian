@@ -33,6 +33,7 @@ _run_wizard_curses() {
         --out-conf "$tmp_out" \
         --out-secrets "$tmp_sec" \
         --out-action "$tmp_act" \
+        --hosts-dir "${REPO_ROOT}/hosts" \
         --dry-run "${DRY_RUN:-false}" || rc=$?
 
     WIZARD_NEXT_CMD="exit"
