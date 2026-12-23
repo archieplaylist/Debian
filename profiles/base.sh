@@ -146,7 +146,7 @@ EOF
             bookworm|trixie|stable|oldstable)
                 log_info "Installing newer kernel from ${codename}-backports..."
                 apt_update_once
-                run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y \
                     -t "${codename}-backports" "linux-image-${DEBIAN_ARCH}"
                 ;;
         esac

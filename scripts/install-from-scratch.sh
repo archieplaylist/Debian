@@ -139,7 +139,7 @@ EOF
         base_pkgs+=(openssh-server)
     fi
 
-    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y --no-install-recommends "${base_pkgs[@]}"
+    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y "${base_pkgs[@]}"
 
     if [[ "$use_bp_kernel" == "true" ]]; then
         log_info "Installing newer kernel & firmware from ${DEBIAN_RELEASE}-backports..."
@@ -147,7 +147,7 @@ EOF
         if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
             bp_pkgs+=(firmware-linux)
         fi
-        run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y --no-install-recommends -t "${DEBIAN_RELEASE}-backports" "${bp_pkgs[@]}"
+        run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -t "${DEBIAN_RELEASE}-backports" "${bp_pkgs[@]}"
     fi
 
     # Timezone & Locale

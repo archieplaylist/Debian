@@ -30,7 +30,7 @@ install_bootloader() {
     [[ "${FILESYSTEM:-ext4}" == "btrfs" ]] && pkgs+=(btrfs-progs)
     [[ "${FILESYSTEM:-ext4}" == "xfs" ]]   && pkgs+=(xfsprogs)
 
-    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+    run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
 
     # Fast GRUB boot timeout (1s) + optional gaming kernel params
     local grub_extra="GRUB_TIMEOUT=1"$'\n'

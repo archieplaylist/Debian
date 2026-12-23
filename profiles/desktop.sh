@@ -71,17 +71,17 @@ EOF
     local -a flatpak_de_pkgs=()
     case "$de" in
         gnome)
-            apt_install_with_recommends gnome-core gdm3
+            apt_install gnome-core gdm3
             enable_service gdm3
             flatpak_de_pkgs=(gnome-software gnome-software-plugin-flatpak)
             ;;
         kde)
-            apt_install_with_recommends kde-standard sddm
+            apt_install kde-standard sddm
             enable_service sddm
             flatpak_de_pkgs=(plasma-discover plasma-discover-backend-flatpak)
             ;;
         xfce)
-            apt_install_with_recommends xfce4 xfce4-goodies lightdm
+            apt_install xfce4 xfce4-goodies lightdm
             enable_service lightdm
             ;;
         *)

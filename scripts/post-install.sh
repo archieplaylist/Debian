@@ -22,11 +22,6 @@ apt_update_once() {
 
 apt_install() {
     apt_update_once
-    run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
-}
-
-apt_install_with_recommends() {
-    apt_update_once
     run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
 }
 
