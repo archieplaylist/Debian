@@ -1,5 +1,70 @@
 #!/usr/bin/env bash
-# Desktop profile: GNOME / KDE Plasma / XFCE, PipeWire audio, GPU drivers, and Flatpak + Flathub.
+# Desktop profile: GNOME / KDE Plasma / XFCE, PipeWire audio, GPU drivers, latest Firefox, AppImage runtime, and Flatpak + Flathub.
+
+_install_appimage_support() {
+    log_info "Installing AppImage runtime support (FUSE 2 library + fuse3)..."
+    local -a pkgs=(fuse3)
+
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        pkgs+=(libfuse2t64)
+    else
+        apt_update_once
+        if apt-cache show libfuse2t64 >/dev/null 2>&1; then
+            pkgs+=(libfuse2t64)
+        else
+            pkgs+=(libfuse2)
+        fi
+    fi
+
+    apt_install "${pkgs[@]}"
+}
+
+_install_firefox_mozilla() {
+    case "${DEBIAN_ARCH:-amd64}" in
+        amd64|arm64|i386) ;;
+        *)
+            log_warn "Skipping Mozilla APT Firefox installation on unsupported architecture: ${DEBIAN_ARCH}"
+            return 0
+            ;;
+    esac
+
+    log_info "Configuring official Mozilla APT repository and installing latest Firefox..."
+    apt_install ca-certificates curl gpg
+
+    run_cmd install -m 0755 -d /etc/apt/keyrings
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "[DRY-RUN] curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg | gpg --dearmor --yes -o /etc/apt/keyrings/packages.mozilla.org.gpg"
+    else
+        curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+            | gpg --dearmor --yes -o /etc/apt/keyrings/packages.mozilla.org.gpg
+        chmod a+r /etc/apt/keyrings/packages.mozilla.org.gpg
+    fi
+
+    cat <<'EOF' | write_file_content "/etc/apt/sources.list.d/mozilla.sources" 0644
+Types: deb
+URIs: https://packages.mozilla.org/apt
+Suites: mozilla
+Components: main
+Signed-By: /etc/apt/keyrings/packages.mozilla.org.gpg
+EOF
+
+    cat <<'EOF' | write_file_content "/etc/apt/preferences.d/mozilla" 0644
+Package: firefox*
+Pin: origin packages.mozilla.org
+Pin-Priority: 1000
+EOF
+
+    unset _APT_UPDATED
+    apt_install firefox
+
+    # Remove Debian's older firefox-esr if pulled in by desktop metapackages
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "[DRY-RUN] apt-get purge -y firefox-esr (if installed)"
+    elif dpkg -s firefox-esr >/dev/null 2>&1; then
+        log_info "Removing duplicate Debian firefox-esr package..."
+        run_cmd env DEBIAN_FRONTEND=noninteractive apt-get purge -y firefox-esr
+    fi
+}
 
 _detect_gpu_vendor() {
     if [[ "${GPU_DRIVER:-auto}" != "auto" ]]; then
@@ -107,6 +172,12 @@ EOF
             log_info "Skipping GPU-specific driver installation."
             ;;
     esac
+
+    # Latest Firefox from Mozilla's official APT repository
+    _install_firefox_mozilla
+
+    # AppImage runtime support (libfuse2t64/libfuse2 + fuse3)
+    _install_appimage_support
 
     # Flatpak + Flathub
     if [[ "${INSTALL_FLATPAK:-true}" == "true" ]]; then

@@ -30,6 +30,47 @@ EOF
     esac
 }
 
+_install_yt_helper() {
+    log_info "Installing yt helper script to /usr/local/bin/yt..."
+    cat <<'EOF' | write_file_content "/usr/local/bin/yt" 0755
+#!/usr/bin/env bash
+# yt — download video or audio from a URL with yt-dlp.
+#   yt <url>     video: best mp4 video + m4a audio (<=1080p) into ~/Downloads
+#   yt -a <url>  audio: m4a only, extracted into ~/Downloads
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage:
+  yt <url> [yt-dlp args...]     Download best MP4 video (<=1080p) + M4A audio to ~/Downloads
+  yt -a <url> [yt-dlp args...]  Download M4A audio only to ~/Downloads
+  yt -h | --help                Show this help message
+USAGE
+}
+
+if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+if ! command -v yt-dlp >/dev/null 2>&1; then
+    echo "yt: yt-dlp is not installed (enable the 'media' profile or install yt-dlp)." >&2
+    exit 1
+fi
+
+if [[ "${1:-}" == "-a" ]]; then
+    shift
+    if [[ $# -eq 0 ]]; then
+        usage >&2
+        exit 1
+    fi
+    yt-dlp -f "bestaudio[ext=m4a]/bestaudio" -x --audio-format m4a -P "$HOME/Downloads" "$@"
+else
+    yt-dlp -f "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]" -P "$HOME/Downloads" "$@"
+fi
+EOF
+}
+
 apply_profile_base() {
     _configure_backports_repo
 
@@ -49,6 +90,8 @@ apply_profile_base() {
         procps \
         lsof \
 		fastfetch
+
+    _install_yt_helper
 
     # Configure systemd-timesyncd if systemd is present
     if [[ -d /etc/systemd ]]; then
