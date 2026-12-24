@@ -337,7 +337,7 @@ enroll_tpm2_luks() {
     [[ "${USE_LUKS:-false}" == "true" && "${ENABLE_TPM2:-false}" == "true" ]] || return 0
 
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        log_info "[DRY-RUN] systemd-cryptenroll --tpm2-device=auto ${ROOT_RAW_PART}"
+        log_info "[DRY-RUN] systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 ${ROOT_RAW_PART}"
         return 0
     fi
 
@@ -347,10 +347,14 @@ enroll_tpm2_luks() {
     fi
 
     if command -v systemd-cryptenroll >/dev/null 2>&1; then
-        log_info "Enrolling TPM2 auto-unlock on ${ROOT_RAW_PART}..."
-        systemd-cryptenroll --tpm2-device=auto "$ROOT_RAW_PART" \
+        log_info "Enrolling TPM2 auto-unlock (PCR 7) on ${ROOT_RAW_PART}..."
+        PASSWORD="${LUKS_PASSPHRASE:-}" systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$ROOT_RAW_PART" \
+            || log_warn "TPM2 enrollment failed; passphrase unlock remains active."
+    elif [[ -x "${TARGET_ROOT}/usr/bin/systemd-cryptenroll" ]]; then
+        log_info "Enrolling TPM2 auto-unlock (PCR 7) on ${ROOT_RAW_PART} via chroot..."
+        chroot "$TARGET_ROOT" env PASSWORD="${LUKS_PASSPHRASE:-}" systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$ROOT_RAW_PART" \
             || log_warn "TPM2 enrollment failed; passphrase unlock remains active."
     else
-        log_warn "systemd-cryptenroll not available on live host; run 'sudo systemd-cryptenroll --tpm2-device=auto ${ROOT_RAW_PART}' after first boot."
+        log_warn "systemd-cryptenroll not available; run 'sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 ${ROOT_RAW_PART}' after first boot."
     fi
 }

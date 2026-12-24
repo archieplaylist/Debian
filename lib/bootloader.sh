@@ -24,16 +24,37 @@ install_bootloader() {
         pkgs+=(grub-pc)
     fi
 
-    [[ "${USE_LUKS:-false}" == "true" ]] && pkgs+=(cryptsetup cryptsetup-initramfs)
-    [[ "${ENABLE_TPM2:-false}" == "true" ]] && pkgs+=(systemd-cryptsetup tpm2-tools)
+    local use_dracut_tpm2="false"
+    if [[ "${USE_LUKS:-false}" == "true" && "${ENABLE_TPM2:-false}" == "true" ]]; then
+        use_dracut_tpm2="true"
+        pkgs+=(cryptsetup dracut systemd-cryptsetup tpm2-tools)
+    elif [[ "${USE_LUKS:-false}" == "true" ]]; then
+        pkgs+=(cryptsetup cryptsetup-initramfs)
+    fi
     [[ "${USE_LVM:-false}" == "true" ]]  && pkgs+=(lvm2)
     [[ "${FILESYSTEM:-ext4}" == "btrfs" ]] && pkgs+=(btrfs-progs)
     [[ "${FILESYSTEM:-ext4}" == "xfs" ]]   && pkgs+=(xfsprogs)
 
     run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
 
-    # Fast GRUB boot timeout (1s) + optional gaming kernel params
+    # Configure dracut for systemd-cryptsetup + TPM2 LUKS2 auto-unlock
+    if [[ "$use_dracut_tpm2" == "true" ]]; then
+        log_info "Configuring dracut for TPM2 LUKS2 auto-unlock..."
+        local dracut_mods="systemd systemd-cryptsetup crypt tpm2-tss"
+        [[ "${USE_LVM:-false}" == "true" ]] && dracut_mods+=" lvm"
+        cat <<EOF | write_file_content "${target}/etc/dracut.conf.d/90-tpm2.conf" 0644
+hostonly="yes"
+add_dracutmodules+=" ${dracut_mods} "
+EOF
+    fi
+
+    # Fast GRUB boot timeout (1s) + optional dracut/gaming kernel params
     local grub_extra="GRUB_TIMEOUT=1"$'\n'
+    if [[ "$use_dracut_tpm2" == "true" ]]; then
+        local dracut_cmdline="rd.luks=1 rd.auto"
+        [[ -n "${LUKS_UUID:-}" ]] && dracut_cmdline+=" rd.luks.uuid=${LUKS_UUID}"
+        grub_extra+="GRUB_CMDLINE_LINUX=\"\${GRUB_CMDLINE_LINUX} ${dracut_cmdline}\""$'\n'
+    fi
     if is_profile_enabled "gaming"; then
         grub_extra+='GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} split_lock_detect=off"'$'\n'
     fi
@@ -54,7 +75,11 @@ install_bootloader() {
         run_cmd chroot "$target" grub-install --target=i386-pc --recheck "$disk"
     fi
 
-    run_cmd chroot "$target" update-initramfs -u -k all
+    if [[ "$use_dracut_tpm2" == "true" ]]; then
+        run_cmd chroot "$target" dracut --force --regenerate-all
+    else
+        run_cmd chroot "$target" update-initramfs -u -k all
+    fi
     run_cmd chroot "$target" update-grub
 
     log_ok "Bootloader installed and initramfs updated."
