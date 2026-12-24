@@ -157,7 +157,8 @@ _cmd_to_debian_pkg() {
         partprobe)                printf 'parted' ;;
         wipefs|blkid|lsblk|findmnt|mkswap|swapon|swapoff|fallocate)
                                   printf 'util-linux' ;;
-        chroot)                   printf 'coreutils' ;;
+        chroot|sha256sum)         printf 'coreutils' ;;
+        lspci)                    printf 'pciutils' ;;
         cryptsetup)               printf 'cryptsetup' ;;
         pvcreate|vgcreate|lvcreate|vgchange)
                                   printf 'lvm2' ;;
@@ -323,6 +324,84 @@ ensure_optional_host_cmds() {
             log_warn "Failed to install optional host package(s): ${avail_pkgs[*]}; continuing."
         fi
     fi
+}
+
+is_chroot() {
+    if command -v ischroot >/dev/null 2>&1; then
+        local rc=0
+        ischroot || rc=$?
+        if (( rc == 0 )); then
+            return 0
+        elif (( rc == 1 )); then
+            return 1
+        fi
+    fi
+    if [[ -r /proc/1/root && -r / ]]; then
+        local root_id proc1_id
+        root_id="$(stat -c '%d:%i' / 2>/dev/null || true)"
+        proc1_id="$(stat -c '%d:%i' /proc/1/root 2>/dev/null || true)"
+        if [[ -n "$root_id" && -n "$proc1_id" && "$root_id" != "$proc1_id" ]]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+is_live_systemd() {
+    [[ -d /run/systemd/system ]] && ! is_chroot
+}
+
+apply_sysctl_live() {
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        log_info "[DRY-RUN] sysctl --system"
+        return 0
+    fi
+    if is_chroot; then
+        log_debug "Skipping 'sysctl --system' inside chroot (will apply on boot)."
+        return 0
+    fi
+    if command -v sysctl >/dev/null 2>&1 && [[ -w /proc/sys/vm/swappiness ]]; then
+        sysctl --system >/dev/null 2>&1 || log_warn "Could not reload sysctl immediately (may be in container)."
+    fi
+}
+
+resolve_user_group() {
+    local user="$1"
+    id -gn "$user" 2>/dev/null || printf '%s' "$user"
+}
+
+# Download an APT signing key with retries and atomic placement (honoring DRY_RUN).
+# Usage: download_apt_key <url> <dest> [dearmor|raw]
+download_apt_key() {
+    local url="$1"
+    local dest="$2"
+    local mode="${3:-dearmor}"
+
+    run_cmd install -m 0755 -d "$(dirname "$dest")"
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        if [[ "$mode" == "dearmor" ]]; then
+            log_info "[DRY-RUN] curl --retry 3 --retry-delay 2 -fsSL ${url} | gpg --dearmor --yes -o ${dest}"
+        else
+            log_info "[DRY-RUN] curl --retry 3 --retry-delay 2 -fsSL ${url} -o ${dest}"
+        fi
+        return 0
+    fi
+
+    local tmp
+    tmp="$(mktemp "${dest}.tmp.XXXXXX")"
+    if [[ "$mode" == "dearmor" ]]; then
+        if ! curl --retry 3 --retry-delay 2 -fsSL "$url" | gpg --dearmor --yes -o "$tmp"; then
+            rm -f "$tmp"
+            die "Failed to download or dearmor APT key from ${url}"
+        fi
+    else
+        if ! curl --retry 3 --retry-delay 2 -fsSL "$url" -o "$tmp"; then
+            rm -f "$tmp"
+            die "Failed to download APT key from ${url}"
+        fi
+    fi
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$dest"
 }
 
 is_profile_enabled() {

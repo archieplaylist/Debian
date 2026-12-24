@@ -11,7 +11,7 @@ readonly _VALID_CONFIG_KEYS=(
     DEBIAN_RELEASE DEBIAN_ARCH DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR DEBIAN_COMPONENTS ENABLE_BACKPORTS USE_BACKPORTS_KERNEL
     HOSTNAME DOMAIN TIMEZONE LOCALE KEYMAP USERNAME USER_FULLNAME USER_GROUPS
     SSH_AUTHORIZED_KEYS DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH
-    TARGET_DISK BOOT_MODE FILESYSTEM BTRFS_SUBVOLUMES BTRFS_MOUNT_OPTS
+    TARGET_DISK BOOT_MODE ENABLE_SECURE_BOOT FILESYSTEM BTRFS_SUBVOLUMES BTRFS_MOUNT_OPTS
     USE_LUKS LUKS_MAPPER_NAME ENABLE_TPM2 USE_LVM LVM_VG_NAME LVM_ROOT_SIZE
     SWAP_MODE ZRAM_PERCENT SWAP_SIZE EFI_PART_SIZE BOOT_PART_SIZE
     PROFILES DESKTOP_ENV INSTALL_FLATPAK GPU_DRIVER CONTAINER_RUNTIME
@@ -75,10 +75,16 @@ _parse_kv_file() {
             fi
         fi
 
-        # Strip inline comment when unquoted, or unwrap matching quotes
-        if [[ "$val" =~ ^\"(.*)\"[[:space:]]*(#.*)?$ ]]; then
+        # Strip inline comment when unquoted, or unwrap matching quotes with escape parity
+        local dq_re='^"(([^"\\]|\\.)*)"[[:space:]]*(#.*)?$'
+        local sq_re="^'([^']*)'[[:space:]]*(#.*)?$"
+        if [[ "$val" =~ $dq_re ]]; then
             val="${BASH_REMATCH[1]}"
-        elif [[ "$val" =~ ^\'(.*)\'[[:space:]]*(#.*)?$ ]]; then
+            val="${val//\\/$'\037'}"
+            val="${val//$'\037'$'\037'/\\}"
+            val="${val//$'\037'\"/\"}"
+            val="${val//$'\037'/\\}"
+        elif [[ "$val" =~ $sq_re ]]; then
             val="${BASH_REMATCH[1]}"
         else
             val="${val%%#*}"
@@ -137,7 +143,8 @@ load_config() {
 
     export USER_PASSWORD_HASH="${USER_PASSWORD_HASH:-}"
     export ROOT_PASSWORD_HASH="${ROOT_PASSWORD_HASH:-}"
-    export LUKS_PASSPHRASE="${LUKS_PASSPHRASE:-}"
+    # Keep LUKS_PASSPHRASE unexported so child processes cannot read it from /proc/*/environ
+    LUKS_PASSPHRASE="${LUKS_PASSPHRASE:-}"
 }
 
 validate_config() {
@@ -145,17 +152,17 @@ validate_config() {
     local errors=0
 
     case "${DEBIAN_RELEASE:-}" in
-        bookworm|trixie|forky|sid|stable|oldstable|testing|unstable) ;;
+        trixie|forky|sid|stable|testing|unstable) ;;
         *)
-            log_error "Unsupported DEBIAN_RELEASE: '${DEBIAN_RELEASE:-}' (expected: bookworm, trixie, forky, sid, stable, testing, unstable)"
+            log_error "Unsupported DEBIAN_RELEASE: '${DEBIAN_RELEASE:-}' (expected: trixie, forky, sid, stable, testing, unstable)"
             errors=$((errors + 1))
             ;;
     esac
 
     case "${DEBIAN_ARCH:-}" in
-        amd64|arm64|i386) ;;
+        amd64|arm64) ;;
         *)
-            log_error "Unsupported DEBIAN_ARCH: '${DEBIAN_ARCH:-}' (expected: amd64, arm64, i386)"
+            log_error "Unsupported DEBIAN_ARCH: '${DEBIAN_ARCH:-}' (expected: amd64, arm64)"
             errors=$((errors + 1))
             ;;
     esac
@@ -231,13 +238,89 @@ validate_config() {
         fi
     fi
 
-    for bool_var in ENABLE_BACKPORTS USE_BACKPORTS_KERNEL USE_LUKS ENABLE_TPM2 USE_LVM DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH INSTALL_FLATPAK ENABLE_LAPTOP RUN_POST_INSTALL_IN_CHROOT PRESEED_LATE_POST_INSTALL; do
+    for bool_var in ENABLE_BACKPORTS USE_BACKPORTS_KERNEL ENABLE_SECURE_BOOT USE_LUKS ENABLE_TPM2 USE_LVM DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH INSTALL_FLATPAK ENABLE_LAPTOP RUN_POST_INSTALL_IN_CHROOT PRESEED_LATE_POST_INSTALL; do
         local bval="${!bool_var:-}"
         if [[ "$bval" != "true" && "$bval" != "false" ]]; then
             log_error "Invalid boolean for ${bool_var}: '${bval}' (expected: true or false)"
             errors=$((errors + 1))
         fi
     done
+
+    # Strict format validation for config values interpolated into commands/configs
+    local url_re='^https?://[^[:space:]'\''"]+$'
+    local https_re='^https://[^[:space:]'\''"]+$'
+    if [[ ! "${DEBIAN_MIRROR:-}" =~ $url_re ]]; then
+        log_error "Invalid DEBIAN_MIRROR URL: '${DEBIAN_MIRROR:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${DEBIAN_SECURITY_MIRROR:-}" =~ $url_re ]]; then
+        log_error "Invalid DEBIAN_SECURITY_MIRROR URL: '${DEBIAN_SECURITY_MIRROR:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${PRESEED_POST_INSTALL_URL:-}" && ! "${PRESEED_POST_INSTALL_URL}" =~ $https_re ]]; then
+        log_error "Invalid PRESEED_POST_INSTALL_URL (must be https://...): '${PRESEED_POST_INSTALL_URL}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${DEBIAN_COMPONENTS:-}" =~ ^[a-z0-9-]+([[:space:]]+[a-z0-9-]+)*$ ]]; then
+        log_error "Invalid DEBIAN_COMPONENTS: '${DEBIAN_COMPONENTS:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${LUKS_MAPPER_NAME:-}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        log_error "Invalid LUKS_MAPPER_NAME: '${LUKS_MAPPER_NAME:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${LVM_VG_NAME:-}" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+        log_error "Invalid LVM_VG_NAME: '${LVM_VG_NAME:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${LVM_ROOT_SIZE:-}" =~ ^[0-9]+([KMGTPEkmgtpe]|%(FREE|VG|ORIGIN))?$ ]]; then
+        log_error "Invalid LVM_ROOT_SIZE: '${LVM_ROOT_SIZE:-}'"
+        errors=$((errors + 1))
+    fi
+    local sz_var
+    for sz_var in EFI_PART_SIZE BOOT_PART_SIZE SWAP_SIZE; do
+        if [[ ! "${!sz_var:-}" =~ ^[0-9]+[MGmg]$ ]]; then
+            log_error "Invalid ${sz_var}: '${!sz_var:-}' (expected e.g. 512M, 1G, 4G)"
+            errors=$((errors + 1))
+        fi
+    done
+    if [[ ! "${TIMEZONE:-}" =~ ^[A-Za-z0-9_/+.-]+$ || "${TIMEZONE:-}" == *".."* ]]; then
+        log_error "Invalid TIMEZONE: '${TIMEZONE:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${LOCALE:-}" =~ ^[A-Za-z0-9_.@-]+$ ]]; then
+        log_error "Invalid LOCALE: '${LOCALE:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ ! "${KEYMAP:-}" =~ ^[A-Za-z0-9_+-]+$ ]]; then
+        log_error "Invalid KEYMAP: '${KEYMAP:-}'"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${DOMAIN:-}" && ! "${DOMAIN}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$ ]]; then
+        log_error "Invalid DOMAIN: '${DOMAIN}'"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${USER_GROUPS:-}" && ! "${USER_GROUPS}" =~ ^[a-z_][a-z0-9_-]*(,[a-z_][a-z0-9_-]*)*$ ]]; then
+        log_error "Invalid USER_GROUPS: '${USER_GROUPS}'"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${WORK_DATAFILE_UUID:-}" && ! "${WORK_DATAFILE_UUID}" =~ ^[A-Fa-f0-9-]+$ ]]; then
+        log_error "Invalid WORK_DATAFILE_UUID: '${WORK_DATAFILE_UUID}'"
+        errors=$((errors + 1))
+    fi
+    local mnt_re='^/[^[:space:]'\''"$]+$'
+    if [[ -n "${WORK_DATAFILE_MOUNT:-}" && ! "${WORK_DATAFILE_MOUNT}" =~ $mnt_re ]]; then
+        log_error "Invalid WORK_DATAFILE_MOUNT: '${WORK_DATAFILE_MOUNT}'"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${WORK_DATAFILE_FSTYPE:-}" && ! "${WORK_DATAFILE_FSTYPE}" =~ ^[a-z0-9]+$ ]]; then
+        log_error "Invalid WORK_DATAFILE_FSTYPE: '${WORK_DATAFILE_FSTYPE}'"
+        errors=$((errors + 1))
+    fi
+    if [[ -n "${WORK_DATAFILE_OPTS:-}" && ! "${WORK_DATAFILE_OPTS}" =~ ^[A-Za-z0-9_,=.+-]+$ ]]; then
+        log_error "Invalid WORK_DATAFILE_OPTS: '${WORK_DATAFILE_OPTS}'"
+        errors=$((errors + 1))
+    fi
 
     # Validate profiles
     local IFS=','
@@ -339,6 +422,17 @@ resolve_user_identity() {
     fi
 }
 
+# Resolve USERNAME for standalone post-install (falls back to SUDO_USER if unset)
+resolve_post_install_user() {
+    if [[ -z "${USERNAME:-}" && -n "${SUDO_USER:-}" ]] && is_valid_username "${SUDO_USER}"; then
+        USERNAME="${SUDO_USER}"
+        log_info "Using SUDO_USER '${USERNAME}' as target user for post-install."
+    fi
+    if [[ -n "${USERNAME:-}" && -z "${USER_FULLNAME:-}" ]]; then
+        USER_FULLNAME="${USERNAME}"
+    fi
+}
+
 # Hash a plaintext password in memory using openssl or mkpasswd
 hash_password() {
     local plain="$1"
@@ -346,8 +440,6 @@ hash_password() {
         printf '%s' "$plain" | openssl passwd -6 -stdin
     elif command -v mkpasswd >/dev/null 2>&1; then
         printf '%s' "$plain" | mkpasswd -m sha-512 --stdin
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import crypt, sys; print(crypt.crypt(sys.stdin.read(), crypt.mksalt(crypt.METHOD_SHA512)))' <<< "$plain"
     else
         die "Cannot hash password: install openssl or whois (mkpasswd)."
     fi
@@ -427,77 +519,51 @@ resolve_secrets() {
     fi
 }
 
+_quote_kv_val() {
+    local v="$1"
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    printf '"%s"' "$v"
+}
+
 # Export current non-secret configuration to a reusable .conf file
 save_config_file() {
     local dest="$1"
     mkdir -p "$(dirname "$dest")"
-    cat > "$dest" <<EOF
-# Generated by Debian Installation Suite on $(date -u '+%Y-%m-%dT%H:%M:%SZ')
-# Secrets are intentionally excluded.
+    {
+        printf '# Generated by Debian Installation Suite on %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        printf '# Secrets are intentionally excluded.\n\n'
 
-# --- Release & APT ---
-DEBIAN_RELEASE="${DEBIAN_RELEASE}"
-DEBIAN_ARCH="${DEBIAN_ARCH}"
-DEBIAN_MIRROR="${DEBIAN_MIRROR}"
-DEBIAN_SECURITY_MIRROR="${DEBIAN_SECURITY_MIRROR}"
-DEBIAN_COMPONENTS="${DEBIAN_COMPONENTS}"
-ENABLE_BACKPORTS="${ENABLE_BACKPORTS}"
-USE_BACKPORTS_KERNEL="${USE_BACKPORTS_KERNEL}"
+        printf '# --- Release & APT ---\n'
+        local k
+        for k in DEBIAN_RELEASE DEBIAN_ARCH DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR DEBIAN_COMPONENTS ENABLE_BACKPORTS USE_BACKPORTS_KERNEL; do
+            printf '%s=%s\n' "$k" "$(_quote_kv_val "${!k:-}")"
+        done
 
-# --- System Identity & Access ---
-HOSTNAME="${HOSTNAME}"
-DOMAIN="${DOMAIN}"
-TIMEZONE="${TIMEZONE}"
-LOCALE="${LOCALE}"
-KEYMAP="${KEYMAP}"
-USERNAME="${USERNAME}"
-USER_FULLNAME="${USER_FULLNAME}"
-USER_GROUPS="${USER_GROUPS}"
-SSH_AUTHORIZED_KEYS="${SSH_AUTHORIZED_KEYS}"
-DISABLE_ROOT_LOGIN="${DISABLE_ROOT_LOGIN}"
-SSH_PASSWORD_AUTH="${SSH_PASSWORD_AUTH}"
+        printf '\n# --- System Identity & Access ---\n'
+        for k in HOSTNAME DOMAIN TIMEZONE LOCALE KEYMAP USERNAME USER_FULLNAME USER_GROUPS SSH_AUTHORIZED_KEYS DISABLE_ROOT_LOGIN SSH_PASSWORD_AUTH; do
+            printf '%s=%s\n' "$k" "$(_quote_kv_val "${!k:-}")"
+        done
 
-# --- Storage & Boot ---
-TARGET_DISK="${TARGET_DISK}"
-BOOT_MODE="${BOOT_MODE}"
-FILESYSTEM="${FILESYSTEM}"
-BTRFS_SUBVOLUMES="${BTRFS_SUBVOLUMES}"
-BTRFS_MOUNT_OPTS="${BTRFS_MOUNT_OPTS}"
-USE_LUKS="${USE_LUKS}"
-LUKS_MAPPER_NAME="${LUKS_MAPPER_NAME}"
-ENABLE_TPM2="${ENABLE_TPM2}"
-USE_LVM="${USE_LVM}"
-LVM_VG_NAME="${LVM_VG_NAME}"
-LVM_ROOT_SIZE="${LVM_ROOT_SIZE}"
-SWAP_MODE="${SWAP_MODE}"
-ZRAM_PERCENT="${ZRAM_PERCENT}"
-SWAP_SIZE="${SWAP_SIZE}"
-EFI_PART_SIZE="${EFI_PART_SIZE}"
-BOOT_PART_SIZE="${BOOT_PART_SIZE}"
+        printf '\n# --- Storage & Boot ---\n'
+        for k in TARGET_DISK BOOT_MODE ENABLE_SECURE_BOOT FILESYSTEM BTRFS_SUBVOLUMES BTRFS_MOUNT_OPTS USE_LUKS LUKS_MAPPER_NAME ENABLE_TPM2 USE_LVM LVM_VG_NAME LVM_ROOT_SIZE SWAP_MODE ZRAM_PERCENT SWAP_SIZE EFI_PART_SIZE BOOT_PART_SIZE; do
+            printf '%s=%s\n' "$k" "$(_quote_kv_val "${!k:-}")"
+        done
 
-# --- Profiles & Provisioning ---
-PROFILES="${PROFILES}"
-DESKTOP_ENV="${DESKTOP_ENV}"
-INSTALL_FLATPAK="${INSTALL_FLATPAK}"
-GPU_DRIVER="${GPU_DRIVER}"
-CONTAINER_RUNTIME="${CONTAINER_RUNTIME}"
-IS_VM="${IS_VM}"
-ENABLE_LAPTOP="${ENABLE_LAPTOP}"
-ENABLE_SMARTD="${ENABLE_SMARTD}"
-RUN_POST_INSTALL_IN_CHROOT="${RUN_POST_INSTALL_IN_CHROOT}"
+        printf '\n# --- Profiles & Provisioning ---\n'
+        for k in PROFILES DESKTOP_ENV INSTALL_FLATPAK GPU_DRIVER CONTAINER_RUNTIME IS_VM ENABLE_LAPTOP ENABLE_SMARTD RUN_POST_INSTALL_IN_CHROOT; do
+            printf '%s=%s\n' "$k" "$(_quote_kv_val "${!k:-}")"
+        done
 
-# --- Work Profile Optional Mount ---
-WORK_DATAFILE_UUID="${WORK_DATAFILE_UUID:-}"
-WORK_DATAFILE_MOUNT="${WORK_DATAFILE_MOUNT:-/mnt/datafile}"
-WORK_DATAFILE_FSTYPE="${WORK_DATAFILE_FSTYPE:-ext4}"
-WORK_DATAFILE_OPTS="${WORK_DATAFILE_OPTS:-defaults,nofail,x-systemd.device-timeout=5s}"
+        printf '\n# --- Work Profile Optional Mount ---\n'
+        for k in WORK_DATAFILE_UUID WORK_DATAFILE_MOUNT WORK_DATAFILE_FSTYPE WORK_DATAFILE_OPTS; do
+            printf '%s=%s\n' "$k" "$(_quote_kv_val "${!k:-}")"
+        done
 
-# --- Preseed & ISO ---
-PRESEED_OUTPUT="${PRESEED_OUTPUT}"
-PRESEED_LATE_POST_INSTALL="${PRESEED_LATE_POST_INSTALL}"
-PRESEED_POST_INSTALL_URL="${PRESEED_POST_INSTALL_URL}"
-ISO_INPUT="${ISO_INPUT}"
-ISO_OUTPUT="${ISO_OUTPUT}"
-EOF
+        printf '\n# --- Preseed & ISO ---\n'
+        for k in PRESEED_OUTPUT PRESEED_LATE_POST_INSTALL PRESEED_POST_INSTALL_URL ISO_INPUT ISO_OUTPUT; do
+            printf '%s=%s\n' "$k" "$(_quote_kv_val "${!k:-}")"
+        done
+    } > "$dest"
     log_ok "Saved configuration to $dest"
 }

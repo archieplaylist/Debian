@@ -26,6 +26,17 @@ _build_account_block() {
     printf '%s' "$block"
 }
 
+_size_to_mb() {
+    local raw="${1^^}"
+    if [[ "$raw" =~ ^([0-9]+)G$ ]]; then
+        printf '%d' $(( BASH_REMATCH[1] * 1024 ))
+    elif [[ "$raw" =~ ^([0-9]+)M$ ]]; then
+        printf '%d' "${BASH_REMATCH[1]}"
+    else
+        printf '1024'
+    fi
+}
+
 _build_partman_block() {
     local method="regular"
     if [[ "${USE_LUKS:-false}" == "true" ]]; then
@@ -39,17 +50,19 @@ _build_partman_block() {
         disk_line="d-i partman-auto/disk string ${TARGET_DISK}"$'\n'
     fi
 
-    local swap_recipe=""
-    if [[ "${SWAP_MODE:-zram}" == "partition" ]]; then
-        swap_recipe="    2048 4096 4096 linux-swap method{ swap } format{ } . \\"
-    else
-        # Disable automatic swap partition when using zram, swapfile, or none
-        swap_recipe=""
-    fi
-
     local lvm_flag=""
     if [[ "$method" == "lvm" || "$method" == "crypto" ]]; then
         lvm_flag="\$lvmok{ } "
+    fi
+
+    local efi_mb boot_mb swap_mb
+    efi_mb="$(_size_to_mb "${EFI_PART_SIZE:-512M}")"
+    boot_mb="$(_size_to_mb "${BOOT_PART_SIZE:-1G}")"
+    swap_mb="$(_size_to_mb "${SWAP_SIZE:-4G}")"
+
+    local swap_recipe=""
+    if [[ "${SWAP_MODE:-zram}" == "partition" ]]; then
+        swap_recipe="    ${swap_mb} ${swap_mb} ${swap_mb} linux-swap ${lvm_flag}method{ swap } format{ } . \\"
     fi
 
     local block=""
@@ -80,9 +93,11 @@ _build_partman_block() {
     block+="d-i partman-auto/choose_recipe select custom-recipe"$'\n'
     block+="d-i partman-auto/expert_recipe string \\"$'\n'
     block+="  custom-recipe :: \\"$'\n'
-    block+="    512 512 512 fat32 \\"$'\n'
+    block+="    1 1 1 free \\"$'\n'
+    block+="      \$iflabel{ gpt } \$reusemethod{ } method{ biosgrub } . \\"$'\n'
+    block+="    ${efi_mb} ${efi_mb} ${efi_mb} fat32 \\"$'\n'
     block+="      \$iflabel{ gpt } \$reusemethod{ } method{ efi } format{ } . \\"$'\n'
-    block+="    1024 1024 1024 ext4 \\"$'\n'
+    block+="    ${boot_mb} ${boot_mb} ${boot_mb} ext4 \\"$'\n'
     block+="      \$primary{ } \$bootable{ } method{ format } format{ } \\"$'\n'
     block+="      use_filesystem{ } filesystem{ ext4 } mountpoint{ /boot } . \\"$'\n'
     if [[ -n "$swap_recipe" ]]; then
@@ -116,11 +131,18 @@ _build_late_command_block() {
         cmds+=("in-target chown -R ${USERNAME}:${USERNAME} /home/${USERNAME}/.ssh")
     fi
 
-    if [[ "${PRESEED_LATE_POST_INSTALL:-true}" == "true" && -n "${PRESEED_POST_INSTALL_URL:-}" ]]; then
-        cmds+=("in-target curl -fsSL '${PRESEED_POST_INSTALL_URL}' -o /root/post-install-bundle.tar.gz")
-        cmds+=("in-target mkdir -p /root/debian-install")
-        cmds+=("in-target tar -xzf /root/post-install-bundle.tar.gz -C /root/debian-install")
-        cmds+=("in-target /root/debian-install/debian-install.sh post-install --profiles '${PROFILES}' --non-interactive --yes")
+    if [[ "${PRESEED_LATE_POST_INSTALL:-true}" == "true" ]]; then
+        if [[ "${_ISO_EMBEDDED_SUITE:-false}" == "true" && -z "${PRESEED_POST_INSTALL_URL:-}" ]]; then
+            cmds+=("cp -a /cdrom/debian-install /target/root/debian-install")
+            cmds+=("in-target /root/debian-install/debian-install.sh post-install --config /root/debian-install/config/install-snapshot.conf --non-interactive --yes")
+        elif [[ -n "${PRESEED_POST_INSTALL_URL:-}" ]]; then
+            local esc_url="${PRESEED_POST_INSTALL_URL//\'/\'\\\'\'}"
+            local esc_profs="${PROFILES//\'/\'\\\'\'}"
+            cmds+=("in-target curl -fsSL '${esc_url}' -o /root/post-install-bundle.tar.gz")
+            cmds+=("in-target mkdir -p /root/debian-install")
+            cmds+=("in-target tar -xzf /root/post-install-bundle.tar.gz -C /root/debian-install")
+            cmds+=("in-target /root/debian-install/debian-install.sh post-install --profiles '${esc_profs}' --non-interactive --yes")
+        fi
     fi
 
     if (( ${#cmds[@]} == 0 )); then
@@ -155,31 +177,41 @@ run_generate_preseed() {
     local mirror_path="/${mirror_no_proto#*/}"
     [[ "$mirror_host" == "$mirror_no_proto" ]] && mirror_path="/debian"
 
+    # Parse security mirror host from DEBIAN_SECURITY_MIRROR
+    local sec_no_proto="${DEBIAN_SECURITY_MIRROR#http://}"
+    sec_no_proto="${sec_no_proto#https://}"
+    local security_host="${sec_no_proto%%/*}"
+    [[ -z "$security_host" ]] && security_host="security.debian.org"
+
     local en_contrib="false" en_nonfree="false" en_nonfree_fw="false"
-    [[ "$DEBIAN_COMPONENTS" == *"contrib"* ]] && en_contrib="true"
-    [[ "$DEBIAN_COMPONENTS" == *"non-free "* || "$DEBIAN_COMPONENTS" == *"non-free" ]] && en_nonfree="true"
-    [[ "$DEBIAN_COMPONENTS" == *"non-free-firmware"* ]] && en_nonfree_fw="true"
+    local padded_comps=" ${DEBIAN_COMPONENTS} "
+    [[ "$padded_comps" == *" contrib "* ]] && en_contrib="true"
+    [[ "$padded_comps" == *" non-free "* ]] && en_nonfree="true"
+    [[ "$padded_comps" == *" non-free-firmware "* ]] && en_nonfree_fw="true"
 
     local apt_services="security, updates"
     if [[ "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
         case "$DEBIAN_RELEASE" in
-            bookworm|trixie|stable|oldstable)
+            trixie|stable)
                 apt_services="security, updates, backports"
                 ;;
         esac
     fi
 
-    local tasksel_list="standard"
-    if is_profile_enabled "server"; then
-        tasksel_list="standard, ssh-server"
-    fi
+    local -a tasks=(standard)
+    is_profile_enabled "server" && tasks+=(ssh-server)
     if is_profile_enabled "desktop"; then
         case "$DESKTOP_ENV" in
-            gnome) tasksel_list="standard, desktop, gnome-desktop" ;;
-            kde)   tasksel_list="standard, desktop, kde-desktop" ;;
-            xfce)  tasksel_list="standard, desktop, xfce-desktop" ;;
+            gnome) tasks+=(desktop gnome-desktop) ;;
+            kde)   tasks+=(desktop kde-desktop) ;;
+            xfce)  tasks+=(desktop xfce-desktop) ;;
         esac
     fi
+    local tasksel_list=""
+    local task_item
+    for task_item in "${tasks[@]}"; do
+        tasksel_list+="${tasksel_list:+, }${task_item}"
+    done
 
     local extra_pkgs="sudo curl ca-certificates git"
     is_profile_enabled "server" && extra_pkgs+=" openssh-server ufw fail2ban"
@@ -194,7 +226,12 @@ run_generate_preseed() {
     local content
     content="$(cat "$tmpl")"
 
-    # Perform exact string replacements safely (no sed delimiter issues with crypt hashes)
+    # Perform exact string replacements safely (disable Bash 5.2+ patsub_replacement so '&' / '\' stay literal)
+    local _restore_patsub="false"
+    if shopt -q patsub_replacement 2>/dev/null; then
+        shopt -u patsub_replacement
+        _restore_patsub="true"
+    fi
     content="${content//\{\{DEBIAN_RELEASE\}\}/${DEBIAN_RELEASE}}"
     content="${content//\{\{FILESYSTEM\}\}/${FILESYSTEM}}"
     content="${content//\{\{USE_LUKS\}\}/${USE_LUKS}}"
@@ -205,6 +242,7 @@ run_generate_preseed() {
     content="${content//\{\{DOMAIN\}\}/${DOMAIN}}"
     content="${content//\{\{MIRROR_HOST\}\}/${mirror_host}}"
     content="${content//\{\{MIRROR_PATH\}\}/${mirror_path}}"
+    content="${content//\{\{SECURITY_MIRROR_HOST\}\}/${security_host}}"
     content="${content//\{\{TIMEZONE\}\}/${TIMEZONE}}"
     content="${content//\{\{ENABLE_NONFREE_FW\}\}/${en_nonfree_fw}}"
     content="${content//\{\{ENABLE_NONFREE\}\}/${en_nonfree}}"
@@ -215,6 +253,7 @@ run_generate_preseed() {
     content="${content//\{\{ACCOUNT_BLOCK\}\}/${account_block}}"
     content="${content//\{\{PARTMAN_BLOCK\}\}/${partman_block}}"
     content="${content//\{\{LATE_COMMAND_BLOCK\}\}/${late_block}}"
+    [[ "$_restore_patsub" == "true" ]] && shopt -s patsub_replacement
 
     log_info "Writing preseed configuration to ${PRESEED_OUTPUT}..."
     printf '%s\n' "$content" | write_file_content "$PRESEED_OUTPUT" 0600

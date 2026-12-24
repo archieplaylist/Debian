@@ -44,10 +44,10 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
     fi
 
-    # Add Debian Backports repository for stable/oldstable releases when enabled
+    # Add Debian Backports repository for stable releases when enabled
     if [[ "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
         case "$release" in
-            bookworm|trixie|stable|oldstable)
+            trixie|stable)
                 cat <<EOF | write_file_content "${target}/etc/apt/sources.list.d/debian-backports.sources" 0644
 Types: deb
 URIs: ${DEBIAN_MIRROR}
@@ -57,7 +57,7 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
                 ;;
             *)
-                log_debug "Skipping backports repo for release '${release}' (only applicable to stable/oldstable)."
+                log_debug "Skipping backports repo for release '${release}' (only applicable to stable releases)."
                 ;;
         esac
     fi
@@ -71,16 +71,27 @@ EOF
 
 _mount_chroot_binds() {
     local target="$TARGET_ROOT"
-    log_info "Mounting virtual filesystems into ${target}..."
+    log_info "Mounting isolated virtual filesystems into ${target}..."
     run_cmd mount --types proc /proc "${target}/proc"
     run_cmd mount --rbind /sys "${target}/sys"
     run_cmd mount --make-rslave "${target}/sys"
     run_cmd mount --rbind /dev "${target}/dev"
     run_cmd mount --make-rslave "${target}/dev"
-    run_cmd mount --bind /run "${target}/run"
+    # Mount a clean tmpfs at /run and bind only /run/udev so chroot never sees Live ISO's /run/systemd/system
+    run_cmd mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "${target}/run"
+    if [[ -d /run/udev || "${DRY_RUN:-false}" == "true" ]]; then
+        run_cmd mkdir -p "${target}/run/udev"
+        run_cmd mount --bind /run/udev "${target}/run/udev"
+    fi
     if [[ -f /etc/resolv.conf ]]; then
         run_cmd cp -L /etc/resolv.conf "${target}/etc/resolv.conf"
     fi
+    # Prevent package maintainer scripts from starting daemons inside the chroot
+    cat <<'EOF' | write_file_content "${target}/usr/sbin/policy-rc.d" 0755
+#!/bin/sh
+exit 101
+EOF
+    register_cleanup "rm -f '${target}/usr/sbin/policy-rc.d' 2>/dev/null || true"
 }
 
 _configure_base_system() {
@@ -114,11 +125,15 @@ EOF
     )
     [[ "${FILESYSTEM:-ext4}" == "xfs" ]]   && base_pkgs+=(xfsprogs)
     [[ "${FILESYSTEM:-ext4}" == "btrfs" ]] && base_pkgs+=(btrfs-progs)
+    if [[ "${USE_LUKS:-false}" == "true" && "${ENABLE_TPM2:-false}" == "true" ]]; then
+        # Pre-install dracut so linux-image-* satisfies linux-initramfs-tool with dracut instead of initramfs-tools
+        base_pkgs+=(dracut)
+    fi
 
     local use_bp_kernel="false"
     if [[ "${USE_BACKPORTS_KERNEL:-false}" == "true" && "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
         case "$DEBIAN_RELEASE" in
-            bookworm|trixie|stable|oldstable) use_bp_kernel="true" ;;
+            trixie|stable) use_bp_kernel="true" ;;
         esac
     fi
 
@@ -150,13 +165,23 @@ EOF
         run_cmd chroot "$target" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -t "${DEBIAN_RELEASE}-backports" "${bp_pkgs[@]}"
     fi
 
-    # Timezone & Locale
+    # Timezone, Locale & Keymap
+    printf '%s\n' "$TIMEZONE" | write_file_content "${target}/etc/timezone" 0644
     run_cmd chroot "$target" ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
     run_cmd chroot "$target" env LC_ALL=C.UTF-8 dpkg-reconfigure -f noninteractive tzdata
 
     printf '%s UTF-8\n' "$LOCALE" | write_file_content "${target}/etc/locale.gen" 0644
     printf 'LANG=%s\n' "$LOCALE" | write_file_content "${target}/etc/default/locale" 0644
     run_cmd chroot "$target" locale-gen
+
+    cat <<EOF | write_file_content "${target}/etc/default/keyboard" 0644
+XKBMODEL="pc105"
+XKBLAYOUT="${KEYMAP}"
+XKBVARIANT=""
+XKBOPTIONS=""
+BACKSPACE="guess"
+EOF
+    printf 'KEYMAP=%s\n' "$KEYMAP" | write_file_content "${target}/etc/vconsole.conf" 0644
 
     # Networking (systemd-networkd DHCP fallback for non-desktop installs)
     if ! is_profile_enabled "desktop"; then
@@ -196,7 +221,11 @@ EOF
         local ssh_dir="${target}/home/${USERNAME}/.ssh"
         run_cmd mkdir -p "$ssh_dir"
         printf '%s\n' "$SSH_AUTHORIZED_KEYS" | write_file_content "${ssh_dir}/authorized_keys" 0600
-        run_cmd chroot "$target" chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/.ssh"
+        local user_grp="$USERNAME"
+        if [[ "${DRY_RUN:-false}" != "true" ]]; then
+            user_grp="$(chroot "$target" id -gn "$USERNAME" 2>/dev/null || printf '%s' "$USERNAME")"
+        fi
+        run_cmd chroot "$target" chown -R "${USERNAME}:${user_grp}" "/home/${USERNAME}/.ssh"
         run_cmd chmod 700 "$ssh_dir"
     fi
 }
@@ -225,6 +254,14 @@ _handoff_post_install() {
             --non-interactive \
             --yes
     fi
+
+    # Remove temporary chroot policy-rc.d before finalizing
+    run_cmd rm -f "${target}/usr/sbin/policy-rc.d"
+
+    # For non-desktop installs using systemd-resolved, link /etc/resolv.conf to stub-resolv.conf for boot
+    if ! is_profile_enabled "desktop"; then
+        run_cmd ln -sf /run/systemd/resolve/stub-resolv.conf "${target}/etc/resolv.conf"
+    fi
 }
 
 run_from_scratch_install() {
@@ -251,6 +288,10 @@ run_from_scratch_install() {
         ensure_optional_host_cmds systemd-cryptenroll
     fi
 
+    if [[ "${DRY_RUN:-false}" != "true" && ! -f "/usr/share/debootstrap/scripts/${DEBIAN_RELEASE}" ]]; then
+        die "debootstrap on this host does not have a script for '${DEBIAN_RELEASE}' (/usr/share/debootstrap/scripts/${DEBIAN_RELEASE} missing). Update debootstrap first."
+    fi
+
     validate_target_disk
     resolve_user_identity
     resolve_secrets "true" "$USE_LUKS"
@@ -274,6 +315,7 @@ run_from_scratch_install() {
     _configure_base_system
     install_bootloader
     enroll_tpm2_luks
+    unset LUKS_PASSPHRASE
     _handoff_post_install
 
     log_ok "From-scratch Debian ${DEBIAN_RELEASE} installation complete! You may now reboot."

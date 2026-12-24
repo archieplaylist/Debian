@@ -10,16 +10,7 @@ apply_profile_office() {
             pkgs+=(libreoffice-gtk3)
             ;;
         kde)
-            if [[ "${DRY_RUN:-false}" == "true" ]]; then
-                pkgs+=(libreoffice-kf6)
-            else
-                apt_update_once
-                if apt-cache show libreoffice-kf6 >/dev/null 2>&1; then
-                    pkgs+=(libreoffice-kf6)
-                elif apt-cache show libreoffice-kf5 >/dev/null 2>&1; then
-                    pkgs+=(libreoffice-kf5)
-                fi
-            fi
+            pkgs+=(libreoffice-kf6)
             ;;
         none|"") ;;
     esac

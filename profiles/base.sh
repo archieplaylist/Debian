@@ -12,7 +12,7 @@ _configure_backports_repo() {
     fi
 
     case "$codename" in
-        bookworm|trixie|stable|oldstable)
+        trixie|stable)
             log_info "Enabling Debian Backports repository (${codename}-backports)..."
             cat <<EOF | write_file_content "/etc/apt/sources.list.d/debian-backports.sources" 0644
 Types: deb
@@ -28,47 +28,6 @@ EOF
             log_debug "Skipping backports repo for codename '${codename}'."
             ;;
     esac
-}
-
-_install_yt_helper() {
-    log_info "Installing yt helper script to /usr/local/bin/yt..."
-    cat <<'EOF' | write_file_content "/usr/local/bin/yt" 0755
-#!/usr/bin/env bash
-# yt — download video or audio from a URL with yt-dlp.
-#   yt <url>     video: best mp4 video + m4a audio (<=1080p) into ~/Downloads
-#   yt -a <url>  audio: m4a only, extracted into ~/Downloads
-set -euo pipefail
-
-usage() {
-    cat <<'USAGE'
-Usage:
-  yt <url> [yt-dlp args...]     Download best MP4 video (<=1080p) + M4A audio to ~/Downloads
-  yt -a <url> [yt-dlp args...]  Download M4A audio only to ~/Downloads
-  yt -h | --help                Show this help message
-USAGE
-}
-
-if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    usage
-    exit 0
-fi
-
-if ! command -v yt-dlp >/dev/null 2>&1; then
-    echo "yt: yt-dlp is not installed (enable the 'media' profile or install yt-dlp)." >&2
-    exit 1
-fi
-
-if [[ "${1:-}" == "-a" ]]; then
-    shift
-    if [[ $# -eq 0 ]]; then
-        usage >&2
-        exit 1
-    fi
-    yt-dlp -f "bestaudio[ext=m4a]/bestaudio" -x --audio-format m4a -P "$HOME/Downloads" "$@"
-else
-    yt-dlp -f "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]" -P "$HOME/Downloads" "$@"
-fi
-EOF
 }
 
 apply_profile_base() {
@@ -89,9 +48,8 @@ apply_profile_base() {
         less \
         procps \
         lsof \
-		fastfetch
-
-    _install_yt_helper
+        util-linux-extra \
+        fastfetch
 
     # Configure systemd-timesyncd if systemd is present
     if [[ -d /etc/systemd ]]; then
@@ -106,6 +64,9 @@ SystemMaxUse=500M
 SystemKeepFree=1G
 MaxRetentionSec=14day
 EOF
+    if [[ "${DRY_RUN:-false}" != "true" ]] && is_live_systemd && command -v systemctl >/dev/null 2>&1; then
+        systemctl try-reload-or-restart systemd-journald 2>/dev/null || true
+    fi
 
     # Periodic browser & thumbnail cache cleanup via systemd-tmpfiles
     cat <<'EOF' | write_file_content "/etc/tmpfiles.d/99-cache-cleanup.conf" 0644
@@ -113,6 +74,9 @@ e /home/*/.cache/mozilla/firefox/*/cache2 - - - 7d
 e /home/*/.cache/chromium/*/Cache - - - 7d
 e /home/*/.cache/thumbnails - - - 30d
 EOF
+    if [[ "${DRY_RUN:-false}" != "true" ]] && is_live_systemd && command -v systemd-tmpfiles >/dev/null 2>&1; then
+        systemd-tmpfiles --create /etc/tmpfiles.d/99-cache-cleanup.conf 2>/dev/null || true
+    fi
 
     # Early OOM killer (prevents system freeze before kernel OOM triggers)
     log_info "Installing and enabling earlyoom..."
@@ -127,9 +91,12 @@ EOF
     if is_vm_guest; then
         vm_mode="true"
         log_info "VM guest environment detected — applying VM-friendly defaults..."
-        apt_install qemu-guest-agent spice-vdagent
+        apt_install qemu-guest-agent
         enable_service qemu-guest-agent
-        enable_service spice-vdagentd
+        if is_profile_enabled "desktop"; then
+            apt_install spice-vdagent
+            enable_service spice-vdagentd
+        fi
     fi
 
     # SMART disk health monitoring on bare metal
@@ -171,13 +138,9 @@ vm.watermark_boost_factor = 0
 vm.watermark_scale_factor = 125
 vm.vfs_cache_pressure = 50
 EOF
-    if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        log_info "[DRY-RUN] sysctl --system"
-    elif command -v sysctl >/dev/null 2>&1 && [[ -w /proc/sys/vm/swappiness ]]; then
-        sysctl --system >/dev/null 2>&1 || log_warn "Could not reload sysctl immediately (may be in container/chroot)."
-    fi
+    apply_sysctl_live
 
-    # Optional newer kernel from Debian Backports
+    # Optional newer kernel & firmware from Debian Backports
     if [[ "${USE_BACKPORTS_KERNEL:-false}" == "true" && "${ENABLE_BACKPORTS:-true}" == "true" ]]; then
         local codename="${DEBIAN_RELEASE:-trixie}"
         if [[ -r /etc/os-release ]]; then
@@ -186,11 +149,15 @@ EOF
             [[ -n "$detected" ]] && codename="$detected"
         fi
         case "$codename" in
-            bookworm|trixie|stable|oldstable)
-                log_info "Installing newer kernel from ${codename}-backports..."
+            trixie|stable)
+                log_info "Installing newer kernel & firmware from ${codename}-backports..."
                 apt_update_once
+                local -a bp_pkgs=("linux-image-${DEBIAN_ARCH}" firmware-linux-free)
+                if [[ "${DEBIAN_COMPONENTS}" == *"non-free-firmware"* ]]; then
+                    bp_pkgs+=(firmware-linux)
+                fi
                 run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-                    -t "${codename}-backports" "linux-image-${DEBIAN_ARCH}"
+                    -t "${codename}-backports" "${bp_pkgs[@]}"
                 ;;
         esac
     fi

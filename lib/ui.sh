@@ -25,6 +25,10 @@ _run_wizard_curses() {
     tmp_act="$(mktemp -t debian-wizard-act.XXXXXX)"
     chmod 600 "$tmp_sec"
 
+    # Ensure temporary wizard files (including 0600 secrets) are always removed on crash or signal
+    # shellcheck disable=SC2064
+    trap "rm -f '${tmp_in}' '${tmp_out}' '${tmp_sec}' '${tmp_act}'" EXIT INT TERM
+
     save_config_file "$tmp_in" >/dev/null 2>&1 || save_config_file "$tmp_in"
 
     local rc=0
@@ -43,7 +47,7 @@ _run_wizard_curses() {
             _parse_kv_file "$tmp_sec" "secrets"
             export USER_PASSWORD_HASH="${USER_PASSWORD_HASH:-}"
             export ROOT_PASSWORD_HASH="${ROOT_PASSWORD_HASH:-}"
-            export LUKS_PASSPHRASE="${LUKS_PASSPHRASE:-}"
+            LUKS_PASSPHRASE="${LUKS_PASSPHRASE:-}"
         fi
         if [[ -f "$tmp_act" ]]; then
             local line
@@ -57,6 +61,7 @@ _run_wizard_curses() {
     fi
 
     rm -f "$tmp_in" "$tmp_out" "$tmp_sec" "$tmp_act"
+    trap - EXIT INT TERM
 }
 
 ui_input() {
@@ -171,16 +176,32 @@ ui_checklist() {
 _run_wizard_legacy() {
     log_info "Starting Debian Installation Suite interactive wizard (whiptail/bash fallback)..."
 
+    # Optional host preset selection
+    local -a host_menu_items=("none" "Custom configuration (no host preset)")
+    local hf hname
+    for hf in "${REPO_ROOT}"/hosts/*.conf; do
+        if [[ -f "$hf" ]]; then
+            hname="$(basename "$hf" .conf)"
+            host_menu_items+=("$hname" "Load hosts/${hname}.conf preset")
+        fi
+    done
+    if (( ${#host_menu_items[@]} > 2 )); then
+        local chosen_host
+        chosen_host="$(ui_menu "Host Preset" "Optionally start from a host preset:" "${host_menu_items[@]}")"
+        if [[ -n "$chosen_host" && "$chosen_host" != "none" ]]; then
+            _parse_kv_file "${REPO_ROOT}/hosts/${chosen_host}.conf" "config"
+        fi
+    fi
+
     DEBIAN_RELEASE="$(ui_menu "Debian Release" "Choose target Debian release:" \
         "trixie"   "Debian 13 (stable - recommended)" \
-        "bookworm" "Debian 12 (oldstable)" \
         "forky"    "Debian testing" \
         "sid"      "Debian unstable")"
 
-    if [[ "$DEBIAN_RELEASE" == "trixie" || "$DEBIAN_RELEASE" == "bookworm" ]]; then
+    if [[ "$DEBIAN_RELEASE" == "trixie" ]]; then
         if ui_yesno "Backports Repository" "Enable Debian Backports (${DEBIAN_RELEASE}-backports)?" "true"; then
             ENABLE_BACKPORTS="true"
-            if ui_yesno "Backports Kernel" "Install newer Linux kernel & firmware from ${DEBIAN_RELEASE}-backports (recommended for newer laptops)?" "false"; then
+            if ui_yesno "Backports Kernel" "Install newer Linux kernel & firmware from ${DEBIAN_RELEASE}-backports (recommended for newer laptops)?" "${USE_BACKPORTS_KERNEL:-false}"; then
                 USE_BACKPORTS_KERNEL="true"
             else
                 USE_BACKPORTS_KERNEL="false"
@@ -191,6 +212,7 @@ _run_wizard_legacy() {
         fi
     else
         ENABLE_BACKPORTS="false"
+        USE_BACKPORTS_KERNEL="false"
     fi
 
     HOSTNAME="$(ui_input "System Identity" "Hostname:" "$HOSTNAME")"
@@ -248,7 +270,7 @@ _run_wizard_legacy() {
     if is_profile_enabled "server" || is_profile_enabled "dev"; then
         CONTAINER_RUNTIME="$(ui_menu "Container Runtime" "Install a container runtime?" \
             "none"   "None" \
-            "docker" "Docker Engine (official Docker CE rootless in dev)" \
+            "docker" "Docker CE (official repo, rootless mode)" \
             "podman" "Podman (rootless-capable)")"
     fi
 
@@ -256,6 +278,14 @@ _run_wizard_legacy() {
         "auto" "Auto-detect UEFI vs Legacy BIOS (recommended)" \
         "uefi" "Force UEFI (GPT + GRUB-EFI)" \
         "bios" "Force Legacy BIOS (GPT + bios_grub + GRUB-PC)")"
+
+    if [[ "$BOOT_MODE" != "bios" ]]; then
+        if ui_yesno "UEFI Secure Boot" "Install signed shim + GRUB for UEFI Secure Boot?" "${ENABLE_SECURE_BOOT:-true}"; then
+            ENABLE_SECURE_BOOT="true"
+        else
+            ENABLE_SECURE_BOOT="false"
+        fi
+    fi
 
     FILESYSTEM="$(ui_menu "Root Filesystem" "Choose root filesystem:" \
         "ext4"  "ext4 (simple, reliable default)" \

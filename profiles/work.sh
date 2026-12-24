@@ -13,14 +13,7 @@ _install_dbeaver() {
     log_info "Configuring official DBeaver APT repository and installing DBeaver Community..."
     apt_install ca-certificates curl gpg
 
-    run_cmd install -m 0755 -d /etc/apt/keyrings
-    if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        log_info "[DRY-RUN] curl -fsSL https://dbeaver.io/debs/dbeaver.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/dbeaver.gpg"
-    else
-        curl -fsSL https://dbeaver.io/debs/dbeaver.gpg.key \
-            | gpg --dearmor --yes -o /etc/apt/keyrings/dbeaver.gpg
-        chmod a+r /etc/apt/keyrings/dbeaver.gpg
-    fi
+    download_apt_key "https://dbeaver.io/debs/dbeaver.gpg.key" "/etc/apt/keyrings/dbeaver.gpg" "dearmor"
 
     cat <<'EOF' | write_file_content "/etc/apt/sources.list.d/dbeaver.sources" 0644
 Types: deb
@@ -39,7 +32,21 @@ _configure_work_datafile_mount() {
 
     local mnt="${WORK_DATAFILE_MOUNT:-/mnt/datafile}"
     local fstype="${WORK_DATAFILE_FSTYPE:-ext4}"
-    local opts="${WORK_DATAFILE_OPTS:-defaults,nofail,x-systemd.device-timeout=5s}"
+    local raw_opts="${WORK_DATAFILE_OPTS:-defaults,nofail,x-systemd.device-timeout=5s}"
+    # Strip fstab-only userspace tokens (nofail, x-systemd.*) since systemd .mount handles them via unit directives
+    local -a clean_opts=()
+    local opt
+    local IFS=','
+    for opt in $raw_opts; do
+        case "$opt" in
+            ""|nofail|x-systemd.*) ;;
+            *) clean_opts+=("$opt") ;;
+        esac
+    done
+    local opts="defaults"
+    if (( ${#clean_opts[@]} > 0 )); then
+        opts="${clean_opts[*]}"
+    fi
 
     local unit_name
     if command -v systemd-escape >/dev/null 2>&1; then
@@ -56,7 +63,10 @@ _configure_work_datafile_mount() {
     cat <<EOF | write_file_content "/etc/systemd/system/${unit_name}" 0644
 [Unit]
 Description=Work Datafile Mount (${mnt})
+DefaultDependencies=no
 After=local-fs-pre.target
+Conflicts=umount.target
+Before=umount.target
 
 [Mount]
 What=/dev/disk/by-uuid/${uuid}
@@ -75,13 +85,13 @@ EOF
     fi
 
     if command -v systemctl >/dev/null 2>&1; then
-        if [[ -d /run/systemd/system ]]; then
+        if is_live_systemd; then
             systemctl daemon-reload || true
             systemctl enable "$unit_name" || log_warn "Could not enable ${unit_name}."
             if [[ -e "/dev/disk/by-uuid/${uuid}" ]]; then
                 systemctl start "$unit_name" || log_warn "Could not mount ${mnt} immediately."
             else
-                log_info "Disk /dev/disk/by-uuid/${uuid} is not currently attached; ${unit_name} is enabled for boot (nofail)."
+                log_info "Disk /dev/disk/by-uuid/${uuid} is not currently attached; ${unit_name} is enabled for boot (non-blocking)."
             fi
         else
             systemctl enable "$unit_name" 2>/dev/null || true

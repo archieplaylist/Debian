@@ -19,8 +19,9 @@ docker run --rm \
         /tmp/debian-install/debian-install.sh post-install --profiles '${PROFILES}' --non-interactive --yes
         echo '--- Second run (idempotency check) ---'
         /tmp/debian-install/debian-install.sh post-install --profiles '${PROFILES}' --non-interactive --yes
-        echo '--- Verifying key binaries ---'
-        command -v git curl vim tmux ufw fail2ban-client nvim rg jq
+        echo '--- Verifying key binaries & configs ---'
+        command -v git curl tmux ufw fail2ban-client rg jq fd bat unattended-upgrade
+        sshd -t
     "
 
 echo "Docker E2E test passed!"

@@ -28,7 +28,7 @@ CONFIG_KEYS: Tuple[str, ...] = (
     "HOSTNAME", "DOMAIN", "TIMEZONE", "LOCALE", "KEYMAP",
     "USERNAME", "USER_FULLNAME", "USER_GROUPS", "SSH_AUTHORIZED_KEYS",
     "DISABLE_ROOT_LOGIN", "SSH_PASSWORD_AUTH",
-    "TARGET_DISK", "BOOT_MODE", "FILESYSTEM", "BTRFS_SUBVOLUMES", "BTRFS_MOUNT_OPTS",
+    "TARGET_DISK", "BOOT_MODE", "ENABLE_SECURE_BOOT", "FILESYSTEM", "BTRFS_SUBVOLUMES", "BTRFS_MOUNT_OPTS",
     "USE_LUKS", "LUKS_MAPPER_NAME", "ENABLE_TPM2", "USE_LVM", "LVM_VG_NAME", "LVM_ROOT_SIZE",
     "SWAP_MODE", "ZRAM_PERCENT", "SWAP_SIZE", "EFI_PART_SIZE", "BOOT_PART_SIZE",
     "PROFILES", "DESKTOP_ENV", "INSTALL_FLATPAK", "GPU_DRIVER", "CONTAINER_RUNTIME",
@@ -60,6 +60,24 @@ C_DIM = 7
 C_ACCENT = 8
 
 
+_DQ_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$')
+_SQ_RE = re.compile(r"^'([^']*)'\s*(?:#.*)?$")
+
+
+def _unescape_double_quoted(raw: str) -> str:
+    out: List[str] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "\\" and i + 1 < n and raw[i + 1] in ('"', "\\"):
+            out.append(raw[i + 1])
+            i += 2
+        else:
+            out.append(raw[i])
+            i += 1
+    return "".join(out)
+
+
 def parse_kv_file(path: Path) -> Dict[str, str]:
     data: Dict[str, str] = {}
     if not path.is_file():
@@ -72,12 +90,12 @@ def parse_kv_file(path: Path) -> Dict[str, str]:
         if not m:
             continue
         key, val = m.group(1), m.group(2)
-        if len(val) >= 2 and val[0] == '"' and '"' in val[1:]:
-            end = val.rfind('"')
-            val = val[1:end]
-        elif len(val) >= 2 and val[0] == "'" and "'" in val[1:]:
-            end = val.rfind("'")
-            val = val[1:end]
+        dq = _DQ_RE.match(val)
+        sq = _SQ_RE.match(val) if not dq else None
+        if dq:
+            val = _unescape_double_quoted(dq.group(1))
+        elif sq:
+            val = sq.group(1)
         else:
             val = val.split("#", 1)[0].strip()
         data[key] = val
@@ -154,9 +172,14 @@ def detect_root_disk() -> Optional[str]:
         src = subprocess.check_output(["findmnt", "-no", "SOURCE", "/"], text=True, stderr=subprocess.DEVNULL).strip()
         if not src:
             return None
-        pk = subprocess.check_output(["lsblk", "-no", "PKNAME", src], text=True, stderr=subprocess.DEVNULL).splitlines()
-        if pk and pk[0].strip():
-            return f"/dev/{pk[0].strip()}"
+        # Strip Btrfs subvolume suffix like /dev/sda2[/@]
+        src = src.split("[", 1)[0]
+        # Walk full device ancestry (handles LUKS, LVM, partitions)
+        anc = subprocess.check_output(["lsblk", "-s", "-no", "PATH,TYPE", src], text=True, stderr=subprocess.DEVNULL)
+        for line in anc.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "disk":
+                return parts[0]
         if src.startswith("/dev/"):
             return src
     except Exception:
@@ -645,7 +668,6 @@ class WizardTUI:
                     "Select Debian Release",
                     [
                         ("trixie",   "trixie",   "Debian 13 (stable - recommended)"),
-                        ("bookworm", "bookworm", "Debian 12 (oldstable)"),
                         ("forky",    "forky",    "Debian testing"),
                         ("sid",      "sid",      "Debian unstable"),
                     ],
@@ -653,7 +675,7 @@ class WizardTUI:
                 )
                 if val:
                     self.cfg["DEBIAN_RELEASE"] = val
-                    if val not in ("bookworm", "trixie"):
+                    if val != "trixie":
                         self.cfg["ENABLE_BACKPORTS"] = "false"
                         self.cfg["USE_BACKPORTS_KERNEL"] = "false"
             elif choice == "bp":
@@ -803,17 +825,31 @@ class WizardTUI:
 
     def _menu_bootloader(self) -> None:
         hint = detect_firmware_hint()
-        val = self._select_menu(
-            f"Bootloader & Firmware ({hint})",
-            [
-                ("auto", "auto", f"Auto-detect UEFI vs BIOS ({hint}) — recommended"),
-                ("uefi", "uefi", "Force UEFI (GPT + signed GRUB-EFI / Secure Boot)"),
-                ("bios", "bios", "Force Legacy BIOS (GPT + bios_grub + GRUB-PC)"),
-            ],
-            current_key=self.cfg.get("BOOT_MODE", "auto"),
-        )
-        if val:
-            self.cfg["BOOT_MODE"] = val
+        while True:
+            mode = self.cfg.get("BOOT_MODE", "auto")
+            sb = self.cfg.get("ENABLE_SECURE_BOOT", "true")
+            items = [
+                ("mode", "Boot Mode",        f"{mode} ({hint})"),
+                ("sb",   "UEFI Secure Boot", sb),
+                ("back", "Back",             "Return to main menu"),
+            ]
+            choice = self._select_menu(f"Bootloader & Firmware ({hint})", items)
+            if choice in (None, "back"):
+                return
+            if choice == "mode":
+                val = self._select_menu(
+                    f"Select Boot Mode ({hint})",
+                    [
+                        ("auto", "auto", f"Auto-detect UEFI vs BIOS ({hint}) — recommended"),
+                        ("uefi", "uefi", "Force UEFI (GPT + GRUB-EFI)"),
+                        ("bios", "bios", "Force Legacy BIOS (GPT + bios_grub + GRUB-PC)"),
+                    ],
+                    current_key=mode,
+                )
+                if val:
+                    self.cfg["BOOT_MODE"] = val
+            elif choice == "sb":
+                self.cfg["ENABLE_SECURE_BOOT"] = "false" if sb == "true" else "true"
 
     def _menu_identity(self) -> None:
         while True:
@@ -948,7 +984,7 @@ class WizardTUI:
                     "Container Runtime",
                     [
                         ("none",   "none",   "None"),
-                        ("docker", "docker", "Docker Engine (official Docker CE rootless in dev)"),
+                        ("docker", "docker", "Docker CE (official repo, rootless mode)"),
                         ("podman", "podman", "Podman (rootless-capable)"),
                     ],
                     current_key=ctr,
@@ -1026,7 +1062,7 @@ class WizardTUI:
                 f"Locale/TZ   : {self.cfg.get('LOCALE')} | {self.cfg.get('KEYMAP')} | {self.cfg.get('TIMEZONE')}",
                 f"Identity    : host={self.cfg.get('HOSTNAME')} | user={self.cfg.get('USERNAME') or '<not set>'}",
                 f"Storage     : disk={self.cfg.get('TARGET_DISK') or '<not set>'} | fs={self.cfg.get('FILESYSTEM')} | luks={self.cfg.get('USE_LUKS')} (tpm2={self.cfg.get('ENABLE_TPM2')}) | lvm={self.cfg.get('USE_LVM')} | swap={self.cfg.get('SWAP_MODE')}",
-                f"Bootloader  : {self.cfg.get('BOOT_MODE')} ({detect_firmware_hint()})",
+                f"Bootloader  : {self.cfg.get('BOOT_MODE')} (secure_boot={self.cfg.get('ENABLE_SECURE_BOOT', 'true')}, {detect_firmware_hint()})",
                 f"Profiles    : {self.cfg.get('PROFILES')} (de={self.cfg.get('DESKTOP_ENV')}, gpu={self.cfg.get('GPU_DRIVER')}, containers={self.cfg.get('CONTAINER_RUNTIME')})",
                 f"Dry-Run     : {'ON (safe preview)' if self.dry_run else 'OFF (live execution)'}",
             ]
@@ -1102,7 +1138,8 @@ class WizardTUI:
         disk_val = f"{disk or '<not set>'} | {fs} | {enc_str} | swap:{self.cfg.get('SWAP_MODE', 'zram')}"
         disk_color = C_OK if disk else C_WARN
 
-        boot_val = f"{self.cfg.get('BOOT_MODE', 'auto')} ({detect_firmware_hint()})"
+        sb_tag = "Secure Boot" if self.cfg.get("ENABLE_SECURE_BOOT", "true") == "true" else "no Secure Boot"
+        boot_val = f"{self.cfg.get('BOOT_MODE', 'auto')} ({sb_tag}, {detect_firmware_hint()})"
 
         user = self.cfg.get("USERNAME", "")
         host = self.cfg.get("HOSTNAME", "debian-host")
@@ -1139,17 +1176,26 @@ class WizardTUI:
 
     def run(self) -> None:
         idx = 0
+        scroll = 0
         footer = "↑/↓ or j/k: Navigate | Enter: Open | q/Esc: Abort"
         while True:
             rows = self._main_rows()
             h, w = self._draw_chrome("Debian Installation Suite — Interactive Wizard", footer)
 
             list_top = 2
+            list_height = max(1, h - 6)
+            if idx < scroll:
+                scroll = idx
+            elif idx >= scroll + list_height:
+                scroll = idx - list_height + 1
+
             label_w = min(26, max(18, w // 3))
-            for i, (_, label, val, color, _) in enumerate(rows):
-                y = list_top + i
-                if y >= h - 4:
+            for row_off in range(list_height):
+                i = scroll + row_off
+                if i >= len(rows):
                     break
+                _, label, val, color, _ = rows[i]
+                y = list_top + row_off
                 prefix = " > " if i == idx else "   "
                 if i == idx:
                     line = f"{prefix}{label:<{label_w}}  {val}"
@@ -1171,6 +1217,10 @@ class WizardTUI:
                 idx = (idx - 1) % len(rows)
             elif ch in (curses.KEY_DOWN, ord("j")):
                 idx = (idx + 1) % len(rows)
+            elif ch == curses.KEY_PPAGE:
+                idx = max(0, idx - list_height)
+            elif ch == curses.KEY_NPAGE:
+                idx = min(len(rows) - 1, idx + list_height)
             elif ch in (27, ord("q")):
                 self.action = "exit"
                 return

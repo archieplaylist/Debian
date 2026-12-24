@@ -2,26 +2,13 @@
 # Desktop profile: GNOME / KDE Plasma / XFCE, PipeWire audio, GPU drivers, latest Firefox, AppImage runtime, and Flatpak + Flathub.
 
 _install_appimage_support() {
-    log_info "Installing AppImage runtime support (FUSE 2 library + fuse3)..."
-    local -a pkgs=(fuse3)
-
-    if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        pkgs+=(libfuse2t64)
-    else
-        apt_update_once
-        if apt-cache show libfuse2t64 >/dev/null 2>&1; then
-            pkgs+=(libfuse2t64)
-        else
-            pkgs+=(libfuse2)
-        fi
-    fi
-
-    apt_install "${pkgs[@]}"
+    log_info "Installing AppImage runtime support (libfuse2t64 + fuse3)..."
+    apt_install fuse3 libfuse2t64
 }
 
 _install_firefox_mozilla() {
     case "${DEBIAN_ARCH:-amd64}" in
-        amd64|arm64|i386) ;;
+        amd64|arm64) ;;
         *)
             log_warn "Skipping Mozilla APT Firefox installation on unsupported architecture: ${DEBIAN_ARCH}"
             return 0
@@ -31,14 +18,7 @@ _install_firefox_mozilla() {
     log_info "Configuring official Mozilla APT repository and installing latest Firefox..."
     apt_install ca-certificates curl gpg
 
-    run_cmd install -m 0755 -d /etc/apt/keyrings
-    if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        log_info "[DRY-RUN] curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg | gpg --dearmor --yes -o /etc/apt/keyrings/packages.mozilla.org.gpg"
-    else
-        curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
-            | gpg --dearmor --yes -o /etc/apt/keyrings/packages.mozilla.org.gpg
-        chmod a+r /etc/apt/keyrings/packages.mozilla.org.gpg
-    fi
+    download_apt_key "https://packages.mozilla.org/apt/repo-signing-key.gpg" "/etc/apt/keyrings/packages.mozilla.org.gpg" "dearmor"
 
     cat <<'EOF' | write_file_content "/etc/apt/sources.list.d/mozilla.sources" 0644
 Types: deb
@@ -94,8 +74,9 @@ apply_profile_desktop() {
 
     log_info "Installing desktop environment: ${de}..."
 
-    # Core audio, networking, realtime scheduling, virtual filesystems, fonts
+    # Core audio, networking, hardware discovery (pciutils), realtime scheduling, virtual filesystems, fonts
     apt_install \
+        pciutils \
         network-manager \
         rtkit \
         gvfs \
@@ -160,13 +141,23 @@ EOF
     log_info "Configuring GPU drivers (resolved vendor: ${vendor})..."
     case "$vendor" in
         intel)
-            apt_install mesa-vulkan-drivers intel-media-va-driver firmware-misc-nonfree
+            apt_install mesa-vulkan-drivers intel-media-va-driver firmware-intel-graphics
             ;;
         amd)
-            apt_install mesa-vulkan-drivers libgl1-mesa-dri firmware-amd-graphics
+            apt_install mesa-vulkan-drivers libgl1-mesa-dri mesa-va-drivers firmware-amd-graphics
             ;;
         nvidia)
-            apt_install nvidia-driver firmware-misc-nonfree
+            if [[ "${USE_BACKPORTS_KERNEL:-false}" == "true" && "${ENABLE_BACKPORTS:-true}" == "true" && ( "${DEBIAN_RELEASE:-trixie}" == "trixie" || "${DEBIAN_RELEASE:-trixie}" == "stable" ) ]]; then
+                apt_update_once
+                run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+                    -t "${DEBIAN_RELEASE}-backports" "linux-headers-${DEBIAN_ARCH}"
+            else
+                apt_install "linux-headers-${DEBIAN_ARCH}"
+            fi
+            apt_install nvidia-driver firmware-misc-nonfree mokutil
+            if [[ "${ENABLE_SECURE_BOOT:-true}" == "true" ]]; then
+                log_warn "NVIDIA DKMS modules require MOK enrollment under UEFI Secure Boot (run 'sudo mokutil --import /var/lib/dkms/mok.pub' and reboot, or disable Secure Boot / pass --no-secure-boot)."
+            fi
             ;;
         none)
             log_info "Skipping GPU-specific driver installation."

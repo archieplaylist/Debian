@@ -63,3 +63,72 @@ EOF
     run bash "${REPO_ROOT}/debian-install.sh" validate --luks --tpm2 --profiles base,desktop,gaming
     [ "$status" -eq 0 ]
 }
+
+@test "bookworm release is rejected (Trixie+ only)" {
+    run bash "${REPO_ROOT}/debian-install.sh" validate --release bookworm
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Unsupported DEBIAN_RELEASE"* ]]
+}
+
+@test "standalone i386 architecture is rejected" {
+    run bash "${REPO_ROOT}/debian-install.sh" validate --arch i386
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Unsupported DEBIAN_ARCH"* ]]
+}
+
+@test "shell injection in mapper name, VG name, or URL is rejected" {
+    cat > "${TMP_DIR}/inject.conf" <<'EOF'
+LUKS_MAPPER_NAME="cryptroot'; rm -rf / #"
+LVM_VG_NAME="vg0;evil"
+PRESEED_POST_INSTALL_URL="http://insecure.example.com/bundle.tar.gz"
+EOF
+    run bash "${REPO_ROOT}/debian-install.sh" validate --config "${TMP_DIR}/inject.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Invalid LUKS_MAPPER_NAME"* ]]
+    [[ "$output" == *"Invalid LVM_VG_NAME"* ]]
+    [[ "$output" == *"Invalid PRESEED_POST_INSTALL_URL"* ]]
+}
+
+@test "KV parser handles inline comments with quotes and escaped values on round-trip" {
+    cat > "${TMP_DIR}/quotes.conf" <<'EOF'
+HOSTNAME="test-host" # comment with "quotes" inside
+USER_FULLNAME="Alice \"Dev\" \\ Team" # trailing "note"
+EOF
+    run bash -euo pipefail -c "
+        source '${REPO_ROOT}/lib/common.sh'
+        source '${REPO_ROOT}/lib/config.sh'
+        load_config '${REPO_ROOT}' '${TMP_DIR}/quotes.conf'
+        [[ \"\$HOSTNAME\" == 'test-host' ]]
+        [[ \"\$USER_FULLNAME\" == 'Alice \"Dev\" \\ Team' ]]
+        save_config_file '${TMP_DIR}/saved.conf' >/dev/null
+        HOSTNAME='' USER_FULLNAME=''
+        load_config '${REPO_ROOT}' '${TMP_DIR}/saved.conf'
+        [[ \"\$HOSTNAME\" == 'test-host' ]]
+        [[ \"\$USER_FULLNAME\" == 'Alice \"Dev\" \\ Team' ]]
+    "
+    [ "$status" -eq 0 ]
+}
+
+@test "negative CLI overrides can disable host preset flags" {
+    run bash -euo pipefail -c "
+        source '${REPO_ROOT}/lib/common.sh'
+        source '${REPO_ROOT}/lib/config.sh'
+        bash '${REPO_ROOT}/debian-install.sh' validate --host vm --no-luks --no-vm --no-secure-boot
+    "
+    [ "$status" -eq 0 ]
+}
+
+@test "LUKS_PASSPHRASE is not exported into child process environment" {
+    cat > "${TMP_DIR}/luks.secrets" <<'EOF'
+USER_PASSWORD_HASH="$6$saltsalt$0123456789abcdef0123456789abcdef"
+LUKS_PASSPHRASE="super-secret-passphrase"
+EOF
+    run bash -euo pipefail -c "
+        source '${REPO_ROOT}/lib/common.sh'
+        source '${REPO_ROOT}/lib/config.sh'
+        load_config '${REPO_ROOT}' '' '${TMP_DIR}/luks.secrets'
+        [[ \"\$LUKS_PASSPHRASE\" == 'super-secret-passphrase' ]]
+        ! env | grep -q 'LUKS_PASSPHRASE='
+    "
+    [ "$status" -eq 0 ]
+}

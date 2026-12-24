@@ -16,12 +16,27 @@ source "${REPO_ROOT}/scripts/generate-preseed.sh"
 run_build_preseed_iso() {
     require_cmds xorriso cpio gzip gunzip md5sum find
 
+    if [[ "${DEBIAN_ARCH:-amd64}" != "amd64" ]]; then
+        die "ISO remastering currently supports amd64 Debian netinst ISOs only (got DEBIAN_ARCH=${DEBIAN_ARCH})."
+    fi
+
     [[ -f "$ISO_INPUT" || "${DRY_RUN:-false}" == "true" ]] || die "Input ISO not found: $ISO_INPUT"
 
-    # Ensure preseed.cfg exists (generate if missing)
-    if [[ ! -f "$PRESEED_OUTPUT" ]]; then
-        log_info "Preseed file '${PRESEED_OUTPUT}' not found; generating it first..."
-        run_generate_preseed
+    local embed_suite="false"
+    if [[ "${PRESEED_LATE_POST_INSTALL:-true}" == "true" && -z "${PRESEED_POST_INSTALL_URL:-}" ]]; then
+        embed_suite="true"
+    fi
+
+    local preseed_src="${PRESEED_OUTPUT}"
+    if [[ -n "${PRESEED_FILE_OVERRIDE:-}" ]]; then
+        [[ -f "$PRESEED_FILE_OVERRIDE" || "${DRY_RUN:-false}" == "true" ]] \
+            || die "Specified --preseed-file not found: ${PRESEED_FILE_OVERRIDE}"
+        preseed_src="$PRESEED_FILE_OVERRIDE"
+        log_info "Using explicit preseed file: ${preseed_src}"
+    else
+        log_info "Generating fresh preseed.cfg from active configuration..."
+        _ISO_EMBEDDED_SUITE="$embed_suite" run_generate_preseed
+        preseed_src="$PRESEED_OUTPUT"
     fi
 
     setup_cleanup_trap
@@ -47,15 +62,34 @@ run_build_preseed_iso() {
     log_info "Extracting hybrid MBR template from source ISO..."
     run_cmd dd if="$ISO_INPUT" bs=1 count=432 of="$mbr_img" status=none
 
+    # Embed sanitized installation suite into ISO for offline late_command post-install
+    if [[ "$embed_suite" == "true" && -z "${PRESEED_FILE_OVERRIDE:-}" ]]; then
+        local iso_suite_dir="${iso_dir}/debian-install"
+        log_info "Embedding Debian Installation Suite into ISO (/cdrom/debian-install) for offline post-install..."
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            log_info "[DRY-RUN] Stage sanitized suite + install-snapshot.conf into ${iso_suite_dir}"
+        else
+            mkdir -p "$iso_suite_dir"
+            local item
+            for item in debian-install.sh config hosts lib profiles scripts templates; do
+                if [[ -e "${REPO_ROOT}/${item}" ]]; then
+                    cp -a "${REPO_ROOT}/${item}" "${iso_suite_dir}/"
+                fi
+            done
+            rm -f "${iso_suite_dir}/config/secrets.conf"
+            save_config_file "${iso_suite_dir}/config/install-snapshot.conf"
+        fi
+    fi
+
     # Inject preseed.cfg into initrd.gz
-    log_info "Injecting ${PRESEED_OUTPUT} into initrd.gz..."
+    log_info "Injecting ${preseed_src} into initrd.gz..."
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
         log_info "[DRY-RUN] gunzip ${initrd_gz} && echo preseed.cfg | cpio -H newc -o -A -F ${initrd_gz%.gz} && gzip ${initrd_gz%.gz}"
     else
         [[ -f "$initrd_gz" ]] || die "Expected initrd not found at ${initrd_gz} (is this an amd64 Debian netinst ISO?)"
         local initrd_tmp="${workdir}/initrd_inject"
         mkdir -p "$initrd_tmp"
-        cp "$PRESEED_OUTPUT" "${initrd_tmp}/preseed.cfg"
+        cp "$preseed_src" "${initrd_tmp}/preseed.cfg"
         gunzip "$initrd_gz"
         (
             cd "$initrd_tmp"
@@ -84,11 +118,16 @@ timeout 30
 EOF
     fi
 
-    # Patch GRUB (UEFI) boot menu for automated boot
+    # Patch GRUB (UEFI) boot menu: prepend automated default while preserving existing entries (e.g. Rescue)
     local grub_cfg="${iso_dir}/boot/grub/grub.cfg"
     if [[ -f "$grub_cfg" || "${DRY_RUN:-false}" == "true" ]]; then
-        log_info "Configuring GRUB UEFI automated boot entry..."
-        cat <<'EOF' | write_file_content "$grub_cfg" 0644
+        log_info "Configuring GRUB UEFI automated boot entry (preserving existing fallback entries)..."
+        local existing_grub=""
+        if [[ "${DRY_RUN:-false}" != "true" && -f "$grub_cfg" ]]; then
+            existing_grub="$(sed -E '/^[[:space:]]*set[[:space:]]+(default|timeout)=/d' "$grub_cfg")"
+        fi
+        {
+            cat <<'EOF'
 set default="0"
 set timeout=3
 
@@ -98,6 +137,10 @@ menuentry "Automated Debian Install (Preseed)" {
     initrd /install.amd/initrd.gz
 }
 EOF
+            if [[ -n "$existing_grub" ]]; then
+                printf '\n# --- Original Debian Netinst GRUB Entries ---\n%s\n' "$existing_grub"
+            fi
+        } | write_file_content "$grub_cfg" 0644
     fi
 
     # Regenerate md5sum.txt
@@ -128,6 +171,11 @@ EOF
         -e boot/grub/efi.img \
         -no-emul-boot -isohybrid-gpt-basdat \
         "$iso_dir"
+
+    if [[ -n "${LUKS_PASSPHRASE:-}" && "${USE_LUKS:-false}" == "true" ]]; then
+        log_warn "LUKS passphrase was embedded in the ISO's initrd.gz; restricting '${ISO_OUTPUT}' to mode 0600."
+        run_cmd chmod 0600 "$ISO_OUTPUT"
+    fi
 
     log_ok "Remastered unattended ISO created at ${ISO_OUTPUT}."
 }

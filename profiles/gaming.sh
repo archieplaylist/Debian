@@ -4,22 +4,32 @@
 # vm.max_map_count, split_lock_detect=off, and 48kHz/128-quantum PipeWire.
 
 apply_profile_gaming() {
-    log_info "Configuring 32-bit (i386) multiarch for Steam/Wine/Proton..."
+    local -a gaming_pkgs=(gamemode rtkit gamescope mangohud)
+
     if [[ "${DEBIAN_ARCH:-amd64}" == "amd64" ]]; then
+        log_info "Configuring 32-bit (i386) multiarch for Steam/Wine/Proton..."
         run_cmd dpkg --add-architecture i386
         unset _APT_UPDATED
-        apt_install \
-            libgl1-mesa-dri:i386 \
-            mesa-vulkan-drivers:i386
+        local -a multiarch_pkgs=(libgl1-mesa-dri:i386 mesa-vulkan-drivers:i386)
+        local is_nvidia="false"
+        if [[ "${GPU_DRIVER:-auto}" == "nvidia" ]]; then
+            is_nvidia="true"
+        elif [[ "${GPU_DRIVER:-auto}" == "auto" ]] && command -v lspci >/dev/null 2>&1; then
+            if lspci | grep -iE 'vga|3d|display' | grep -qi 'nvidia'; then
+                is_nvidia="true"
+            fi
+        fi
+        if [[ "$is_nvidia" == "true" ]]; then
+            multiarch_pkgs+=(nvidia-driver-libs:i386)
+        fi
+        apt_install "${multiarch_pkgs[@]}"
+        gaming_pkgs+=(steam-installer)
+    else
+        log_warn "Skipping i386 multiarch and steam-installer on architecture '${DEBIAN_ARCH:-arm64}' (amd64 only)."
     fi
 
-    log_info "Installing gaming packages (gamemode, rtkit, steam-installer, gamescope, mangohud)..."
-    apt_install \
-        gamemode \
-        rtkit \
-        steam-installer \
-        gamescope \
-        mangohud
+    log_info "Installing gaming packages (${gaming_pkgs[*]})..."
+    apt_install "${gaming_pkgs[@]}"
 
     # GameMode config: renice -5 + switch power-profiles-daemon to performance
     cat <<'EOF' | write_file_content "/etc/gamemode.ini" 0644
@@ -46,11 +56,7 @@ EOF
 # Required by many Proton/Wine and modern Linux games
 vm.max_map_count = 1048576
 EOF
-    if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        log_info "[DRY-RUN] sysctl --system"
-    elif command -v sysctl >/dev/null 2>&1 && [[ -w /proc/sys/vm/max_map_count ]]; then
-        sysctl --system >/dev/null 2>&1 || true
-    fi
+    apply_sysctl_live
 
     # Disable split-lock detection penalty in GRUB (matches NixOS split_lock_detect=off)
     log_info "Adding split_lock_detect=off kernel parameter via GRUB drop-in..."

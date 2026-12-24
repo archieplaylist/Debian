@@ -47,22 +47,40 @@ validate_target_disk() {
 
     if [[ "${DRY_RUN:-false}" != "true" ]]; then
         [[ -b "$disk" ]] || die "Target disk is not a valid block device: $disk"
+        # Canonicalize symlinks (e.g. /dev/disk/by-id/...) so part_path and safety checks match kernel names
+        local resolved_disk
+        resolved_disk="$(readlink -f "$disk" 2>/dev/null || printf '%s' "$disk")"
+        if [[ -b "$resolved_disk" && "$resolved_disk" != "$disk" ]]; then
+            log_info "Resolved target disk '${disk}' -> '${resolved_disk}'"
+            TARGET_DISK="$resolved_disk"
+            disk="$resolved_disk"
+        fi
     fi
 
-    # Safety check: refuse to wipe the disk hosting the current root filesystem
+    # Safety check: refuse to wipe the disk hosting the current root filesystem (handles Btrfs subvols, LUKS, LVM)
     if command -v findmnt >/dev/null 2>&1 && command -v lsblk >/dev/null 2>&1; then
-        local root_src root_pk
+        local root_src
         root_src="$(findmnt -no SOURCE / 2>/dev/null || true)"
-        root_pk="$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -n1 || true)"
-        if [[ -n "$root_pk" && "/dev/${root_pk}" == "$disk" ]]; then
-            die "SAFETY ABORT: Target disk '$disk' hosts the currently running root filesystem ($root_src)."
-        fi
-        if [[ "$root_src" == "$disk" || "$root_src" == "${disk}"* ]]; then
-            die "SAFETY ABORT: Target disk '$disk' is currently mounted as /."
+        root_src="${root_src%%\[*}"
+        if [[ -n "$root_src" ]]; then
+            if [[ "$root_src" == "$disk" || "$root_src" == "${disk}"* ]]; then
+                die "SAFETY ABORT: Target disk '$disk' is currently mounted as /."
+            fi
+            local anc_path anc_type
+            while read -r anc_path anc_type; do
+                if [[ "$anc_type" == "disk" && "$anc_path" == "$disk" ]]; then
+                    die "SAFETY ABORT: Target disk '$disk' hosts the currently running root filesystem ($root_src)."
+                fi
+            done < <(lsblk -s -no PATH,TYPE "$root_src" 2>/dev/null || true)
         fi
     fi
 
     if [[ "${DRY_RUN:-false}" != "true" ]] && command -v lsblk >/dev/null 2>&1; then
+        local active_mnts
+        active_mnts="$(lsblk -no MOUNTPOINT "$disk" 2>/dev/null | grep -v '^[[:space:]]*$' || true)"
+        if [[ -n "$active_mnts" ]]; then
+            die "SAFETY ABORT: Target disk '$disk' has active mountpoint(s) or swap: $(printf '%s' "$active_mnts" | tr '\n' ' '). Unmount/swapoff first."
+        fi
         log_warn "Target disk layout ($disk):"
         lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL "$disk" >&2 || true
     fi
@@ -151,6 +169,9 @@ setup_encryption_and_lvm() {
             printf '%s' "$LUKS_PASSPHRASE" | cryptsetup open "$current_dev" "$LUKS_MAPPER_NAME" -
             LUKS_UUID="$(blkid -s UUID -o value "$current_dev")"
             register_cleanup "cryptsetup close '${LUKS_MAPPER_NAME}' 2>/dev/null || true"
+            if [[ "${ENABLE_TPM2:-false}" != "true" ]]; then
+                unset LUKS_PASSPHRASE
+            fi
         fi
         current_dev="/dev/mapper/${LUKS_MAPPER_NAME}"
     fi
@@ -217,6 +238,9 @@ format_and_mount() {
                 subvol="${entry%%:*}"
                 run_cmd btrfs subvolume create "${TARGET_ROOT}/${subvol}"
             done
+            if [[ "${SWAP_MODE:-zram}" == "swapfile" ]]; then
+                run_cmd btrfs subvolume create "${TARGET_ROOT}/@swap"
+            fi
             run_cmd umount "$TARGET_ROOT"
 
             # Mount root subvolume first
@@ -241,6 +265,10 @@ format_and_mount() {
                 run_cmd mkdir -p "${TARGET_ROOT}${mnt}"
                 run_cmd mount -o "${BTRFS_MOUNT_OPTS},subvol=${subvol}" "$ROOT_BLOCK_DEV" "${TARGET_ROOT}${mnt}"
             done
+            if [[ "${SWAP_MODE:-zram}" == "swapfile" ]]; then
+                run_cmd mkdir -p "${TARGET_ROOT}/swap"
+                run_cmd mount -o "noatime,nodatacow,subvol=@swap" "$ROOT_BLOCK_DEV" "${TARGET_ROOT}/swap"
+            fi
             ;;
         *)
             die "Unsupported filesystem: $FILESYSTEM"
@@ -260,7 +288,7 @@ format_and_mount() {
     if [[ "${SWAP_MODE:-zram}" == "swapfile" ]]; then
         log_info "Creating swapfile (${SWAP_SIZE})..."
         if [[ "$FILESYSTEM" == "btrfs" ]]; then
-            run_cmd btrfs filesystem mkswapfile --size "$SWAP_SIZE" "${TARGET_ROOT}/swapfile"
+            run_cmd btrfs filesystem mkswapfile --size "$SWAP_SIZE" "${TARGET_ROOT}/swap/swapfile"
         else
             run_cmd fallocate -l "$SWAP_SIZE" "${TARGET_ROOT}/swapfile"
             run_cmd chmod 600 "${TARGET_ROOT}/swapfile"
@@ -295,6 +323,9 @@ generate_fstab_and_crypttab() {
             mnt="${entry#*:}"
             fstab_lines+="UUID=${root_uuid}  ${mnt}  btrfs  ${BTRFS_MOUNT_OPTS},subvol=${subvol}  0  0\n"
         done
+        if [[ "${SWAP_MODE:-zram}" == "swapfile" ]]; then
+            fstab_lines+="UUID=${root_uuid}  /swap  btrfs  noatime,nodatacow,subvol=@swap  0  0\n"
+        fi
     elif [[ "$FILESYSTEM" == "xfs" ]]; then
         fstab_lines+="UUID=${root_uuid}  /  xfs  defaults,noatime  0  0\n"
     else
@@ -318,7 +349,11 @@ generate_fstab_and_crypttab() {
         swap_uuid="$(_get_uuid "$SWAP_PART")"
         fstab_lines+="UUID=${swap_uuid}  none  swap  sw  0  0\n"
     elif [[ "${SWAP_MODE:-zram}" == "swapfile" ]]; then
-        fstab_lines+="/swapfile  none  swap  sw  0  0\n"
+        if [[ "$FILESYSTEM" == "btrfs" ]]; then
+            fstab_lines+="/swap/swapfile  none  swap  sw  0  0\n"
+        else
+            fstab_lines+="/swapfile  none  swap  sw  0  0\n"
+        fi
     fi
 
     printf '%b' "$fstab_lines" | write_file_content "${TARGET_ROOT}/etc/fstab" 0644
@@ -343,9 +378,11 @@ enroll_tpm2_luks() {
 
     if [[ ! -e /dev/tpmrm0 ]]; then
         log_warn "ENABLE_TPM2=true but /dev/tpmrm0 not found; skipping TPM2 enrollment (passphrase unlock remains active)."
+        unset LUKS_PASSPHRASE
         return 0
     fi
 
+    log_info "Note: TPM2 PCR 7 binds to UEFI Secure Boot state. If Secure Boot changes after reboot, unlock with your passphrase and re-enroll."
     if command -v systemd-cryptenroll >/dev/null 2>&1; then
         log_info "Enrolling TPM2 auto-unlock (PCR 7) on ${ROOT_RAW_PART}..."
         PASSWORD="${LUKS_PASSPHRASE:-}" systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 "$ROOT_RAW_PART" \
@@ -357,4 +394,5 @@ enroll_tpm2_luks() {
     else
         log_warn "systemd-cryptenroll not available; run 'sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 ${ROOT_RAW_PART}' after first boot."
     fi
+    unset LUKS_PASSPHRASE
 }

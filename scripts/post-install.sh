@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent post-install provisioning runner.
-# Executes enabled profiles in dependency order: base -> server -> dev -> desktop.
+# Executes enabled profiles in dependency order: base -> server -> dev -> desktop -> gaming -> media -> office -> work.
 set -euo pipefail
 
 _POST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,6 +10,8 @@ REPO_ROOT="${REPO_ROOT:-$_POST_DIR}"
 source "${REPO_ROOT}/lib/common.sh"
 # shellcheck source=lib/config.sh
 source "${REPO_ROOT}/lib/config.sh"
+# shellcheck source=lib/containers.sh
+source "${REPO_ROOT}/lib/containers.sh"
 
 apt_update_once() {
     if [[ -n "${_APT_UPDATED:-}" ]]; then
@@ -33,7 +35,7 @@ enable_service() {
         return 0
     fi
     if command -v systemctl >/dev/null 2>&1; then
-        if [[ -d /run/systemd/system ]]; then
+        if is_live_systemd; then
             systemctl enable --now "$svc" || log_warn "Could not start service '${svc}' immediately."
         else
             systemctl enable "$svc" 2>/dev/null || log_debug "Skipped systemctl enable for '${svc}' (no active systemd)."
@@ -44,6 +46,7 @@ enable_service() {
 run_post_install() {
     require_root
     require_cmds apt-get dpkg
+    resolve_post_install_user
 
     log_info "Starting post-install provisioning (profiles: ${PROFILES})..."
 
